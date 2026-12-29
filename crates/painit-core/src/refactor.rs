@@ -174,18 +174,22 @@ impl RefactorRule {
         let indexed = index
             .note(target)
             .ok_or_else(|| RefactorError::NoteNotFound(target.clone()))?;
-        let mut targets = BTreeSet::new();
         let path = indexed.path();
+        let mut candidates: Vec<String> = Vec::new();
         for form in [
             path.as_str(),
             path.link_target(),
             path.file_stem(),
             indexed.title(),
         ] {
-            insert_lowercase(&mut targets, form);
+            push_candidate(&mut candidates, form);
         }
         for alias in indexed.aliases() {
-            insert_lowercase(&mut targets, alias);
+            push_candidate(&mut candidates, alias);
+        }
+        let mut targets = BTreeSet::new();
+        for candidate in &candidates {
+            insert_lowercase(&mut targets, candidate);
         }
         let mut per_note: BTreeMap<NoteId, BTreeSet<String>> = BTreeMap::new();
         for note in index.notes() {
@@ -203,9 +207,15 @@ impl RefactorRule {
                     insert_lowercase(&mut forms, link);
                 }
             }
-            if !forms.is_empty() {
-                per_note.insert(note.id().clone(), forms);
+            // A link typed in a draft may not be indexed yet. Resolve each of
+            // the target's own spellings from this note so duplicate names
+            // only match where the link really resolves to the target.
+            for candidate in &candidates {
+                if resolves_to(index, candidate, note, target) {
+                    insert_lowercase(&mut forms, candidate);
+                }
             }
+            per_note.insert(note.id().clone(), forms);
         }
         Ok(Self::Heading(HeadingRename {
             note: target.clone(),
@@ -354,6 +364,13 @@ fn insert_lowercase(set: &mut BTreeSet<String>, value: &str) {
     let value = value.trim().to_lowercase();
     if !value.is_empty() {
         set.insert(value);
+    }
+}
+
+fn push_candidate(candidates: &mut Vec<String>, value: &str) {
+    let value = value.trim();
+    if !value.is_empty() && !candidates.iter().any(|existing| existing == value) {
+        candidates.push(value.to_owned());
     }
 }
 
@@ -709,11 +726,10 @@ fn link_targets_note(note: &NoteId, rename: &HeadingRename, written: &str) -> bo
         return *note == rename.note;
     }
     let key = written.to_lowercase();
-    rename.targets.contains(&key)
-        || rename
-            .per_note
-            .get(note)
-            .is_some_and(|forms| forms.contains(&key))
+    rename.per_note.get(note).map_or_else(
+        || rename.targets.contains(&key),
+        |forms| forms.contains(&key),
+    )
 }
 
 fn rename_heading(source: &str, note: &NoteId, rename: &HeadingRename) -> Option<(String, usize)> {
@@ -978,6 +994,26 @@ mod tests {
             .expect("applies")
             .expect("changed");
         assert_eq!(text, "\u{feff}See [[Plan#Next]].\n");
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn duplicate_note_names_only_rewrite_links_that_resolve_to_the_target() {
+        let mut index = VaultIndex::new();
+        insert(&mut index, "a/Plan.md", "## Steps\n");
+        let target = insert(&mut index, "b/Plan.md", "## Steps\n");
+        insert(
+            &mut index,
+            "c/Note.md",
+            "[[Plan#Steps]] and [[b/Plan#Steps]]\n",
+        );
+        let rule = RefactorRule::heading(&index, &target, "Steps", "Next").expect("rule");
+        let note = NoteId::new("c/Note.md").expect("id");
+        let (text, count) = rule
+            .apply(&note, "[[Plan#Steps]] and [[b/Plan#Steps]]\n")
+            .expect("applies")
+            .expect("changed");
+        assert_eq!(text, "[[Plan#Steps]] and [[b/Plan#Next]]\n");
         assert_eq!(count, 1);
     }
 

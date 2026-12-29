@@ -96,9 +96,13 @@ impl WorkspaceView {
             RefactorInputKind::Regex => ("Regular expression", "Replacement, with $1 for groups"),
             RefactorInputKind::Heading { .. } => ("New heading", ""),
         };
+        let is_heading = matches!(kind, RefactorInputKind::Heading { .. });
         self.dialog_input.update(cx, |input, cx| {
             input.set_placeholder(first_placeholder, cx);
             input.load_content(first, cx);
+            if is_heading {
+                input.select_all_text(cx);
+            }
         });
         self.dialog_second_input.update(cx, |input, cx| {
             input.set_placeholder(second_placeholder, cx);
@@ -130,7 +134,7 @@ impl WorkspaceView {
             RefactorInputKind::Property => RefactorRule::property(&first, &second),
             RefactorInputKind::Regex => RefactorRule::regex(&first, &second, case_sensitivity),
             RefactorInputKind::Heading { note, from } => match self.session.index() {
-                Some(index) => RefactorRule::heading(index, note, from, &second),
+                Some(index) => RefactorRule::heading(index, note, from, &first),
                 None => {
                     self.status = "Open a vault first".to_owned();
                     cx.notify();
@@ -171,6 +175,11 @@ impl WorkspaceView {
             let _ = this.update(cx, |this, cx| {
                 this.replace_progress = None;
                 if this.session.cache_key().vault_epoch != epoch {
+                    return;
+                }
+                if this.overlay != Overlay::None {
+                    this.status = "The refactor was cancelled by another dialog".to_owned();
+                    cx.notify();
                     return;
                 }
                 if preview.changes == 0 {

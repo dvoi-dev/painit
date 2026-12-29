@@ -13,8 +13,8 @@ use gpui::{AppContext as _, ClickEvent, Entity, TestAppContext};
 use painit_core::canvas::Point;
 use painit_core::{NoteId, NotePath, SplitAxis, VaultChange, VaultChangeBatch};
 
-use super::RefactorPrompt;
 use super::save_tests::{on_disk, setup, setup_memory, wait_for_autosave};
+use super::{RefactorInputKind, RefactorPrompt};
 use crate::backend::{UiBackend, VaultSettings};
 use crate::session::test_support::{MemoryBackend, session_at};
 use crate::workspace_view::{EditorSyncMode, Overlay, UnsavedAction, WorkspaceView};
@@ -408,4 +408,50 @@ fn renaming_a_tag_previews_then_applies(cx: &mut TestAppContext) {
     view.read_with(cx, |view, _| {
         assert_eq!(view.status, "Renamed 2 tags in 2 notes");
     });
+}
+
+#[gpui::test]
+fn renaming_a_heading_from_the_dialog_updates_links(cx: &mut TestAppContext) {
+    let (view, backend) = setup(
+        cx,
+        &[
+            ("a.md", "# Plan\n## Steps\n"),
+            ("b.md", "See [[a#Steps]]\n"),
+        ],
+    );
+    view.update(cx, |view, cx| {
+        view.editor.clone().update(cx, |editor, cx| {
+            editor.set_cursor_position(painit_core::CursorPosition { line: 2, column: 1 }, cx);
+        });
+        view.open_rename_heading(cx);
+        assert!(matches!(
+            view.overlay,
+            Overlay::Refactor(RefactorPrompt::Input(RefactorInputKind::Heading { .. }))
+        ));
+    });
+    view.read_with(cx, |view, cx| {
+        let input = view.dialog_input.read(cx);
+        assert_eq!(input.content(), "Steps");
+        assert_eq!(input.selection_range(), 0.."Steps".len());
+    });
+    view.update(cx, |view, cx| {
+        view.dialog_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("Next", cx));
+        view.submit_refactor_input(cx);
+        assert_eq!(view.status, "Checking 2 notes\u{2026}");
+    });
+    cx.run_until_parked();
+    assert_eq!(on_disk(&backend, "a.md"), "# Plan\n## Steps\n");
+    view.update(cx, |view, cx| {
+        let Overlay::Refactor(RefactorPrompt::Confirm { rule, preview }) = view.overlay.clone()
+        else {
+            unreachable!("a confirmation");
+        };
+        assert_eq!((preview.files, preview.changes), (2, 2));
+        view.apply_refactor_rule(&rule, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(on_disk(&backend, "a.md"), "# Plan\n## Next\n");
+    assert_eq!(on_disk(&backend, "b.md"), "See [[a#Next]]\n");
 }
