@@ -28,6 +28,86 @@ impl CanvasView {
         None
     }
 
+    /// The label pill at `local`, if any.
+    fn label_at(&self, local: Point) -> Option<String> {
+        self.label_hits
+            .iter()
+            .find(|(_, pill)| {
+                local.x >= f64::from(f32::from(pill.origin.x - self.bounds.origin.x))
+                    && local.x
+                        <= f64::from(f32::from(
+                            pill.origin.x + pill.size.width - self.bounds.origin.x,
+                        ))
+                    && local.y >= f64::from(f32::from(pill.origin.y - self.bounds.origin.y))
+                    && local.y
+                        <= f64::from(f32::from(
+                            pill.origin.y + pill.size.height - self.bounds.origin.y,
+                        ))
+            })
+            .map(|(id, _)| id.clone())
+    }
+
+    /// The cursor style a resize handle asks for.
+    const fn handle_cursor(handle: Handle) -> CursorStyle {
+        match handle {
+            Handle::Top | Handle::Bottom => CursorStyle::ResizeUpDown,
+            Handle::Left | Handle::Right => CursorStyle::ResizeLeftRight,
+            Handle::TopLeft | Handle::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+            Handle::TopRight | Handle::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+        }
+    }
+
+    /// The cursor style for the pointer at `local` and the board point `at`:
+    /// resize arrows on handles, a crosshair on connectors, a hand on
+    /// draggable cards and a closed hand while something is being dragged.
+    fn cursor_at(&self, local: Point, at: Point) -> CursorStyle {
+        if let Some(drag) = &self.drag {
+            return match drag {
+                Drag::Pan { .. } | Drag::Move { .. } => CursorStyle::ClosedHand,
+                Drag::Resize { handle, .. } => Self::handle_cursor(*handle),
+                Drag::Connect { .. } | Drag::Create { .. } | Drag::Marquee { .. } => {
+                    CursorStyle::Crosshair
+                }
+            };
+        }
+        if self.space_held {
+            return CursorStyle::OpenHand;
+        }
+        if self.editable() {
+            if let Some((_, handle, _)) = self.handle_at(local) {
+                return Self::handle_cursor(handle);
+            }
+            if self.connector_at(local).is_some() {
+                return CursorStyle::Crosshair;
+            }
+        }
+        if self.label_at(local).is_some() {
+            return CursorStyle::PointingHand;
+        }
+        if hit_node(&self.scene.canvas, at).is_some() {
+            return if self.editable() {
+                CursorStyle::OpenHand
+            } else {
+                CursorStyle::PointingHand
+            };
+        }
+        if hit_edge(&self.scene.canvas, at, EDGE_TOLERANCE / self.scale()).is_some() {
+            return CursorStyle::PointingHand;
+        }
+        CursorStyle::Arrow
+    }
+
+    /// Recomputes the cursor for the stored pointer and repaints when it changed.
+    fn refresh_cursor(&mut self, cx: &mut Context<Self>) {
+        let local = self.local(self.pointer);
+        let at = self.to_canvas(self.pointer);
+        let cursor = self.cursor_at(local, at);
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            cx.notify();
+        }
+    }
+
     /// Whether a press lands on the frame of the text card being typed into,
     /// away from its resize handles and connectors.
     fn presses_edited_card(&self, local: Point, at: Point) -> bool {
@@ -50,6 +130,17 @@ impl CanvasView {
     }
 
     pub(super) fn mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pointer = event.position;
+        self.mouse_down_at(event, window, cx);
+        self.refresh_cursor(cx);
+    }
+
+    fn mouse_down_at(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
@@ -98,23 +189,7 @@ impl CanvasView {
             });
             return;
         }
-        if let Some((id, _)) = self
-            .label_hits
-            .iter()
-            .find(|(_, pill)| {
-                local.x >= f64::from(f32::from(pill.origin.x - self.bounds.origin.x))
-                    && local.x
-                        <= f64::from(f32::from(
-                            pill.origin.x + pill.size.width - self.bounds.origin.x,
-                        ))
-                    && local.y >= f64::from(f32::from(pill.origin.y - self.bounds.origin.y))
-                    && local.y
-                        <= f64::from(f32::from(
-                            pill.origin.y + pill.size.height - self.bounds.origin.y,
-                        ))
-            })
-            .cloned()
-        {
+        if let Some(id) = self.label_at(local) {
             self.scene.selection = Selection::only_node(&id);
             cx.notify();
             return;
@@ -194,6 +269,7 @@ impl CanvasView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pointer = event.position;
         let local = self.local(event.position);
         let at = self.to_canvas(event.position);
         let Some(drag) = self.drag.clone() else {
@@ -203,6 +279,7 @@ impl CanvasView {
                 self.hovered = over;
                 cx.notify();
             }
+            self.refresh_cursor(cx);
             return;
         };
         match drag {
@@ -322,6 +399,7 @@ impl CanvasView {
             }
         }
         cx.notify();
+        self.refresh_cursor(cx);
     }
 
     pub(super) fn mouse_up(
@@ -330,6 +408,12 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.pointer = event.position;
+        self.mouse_up_at(event, window, cx);
+        self.refresh_cursor(cx);
+    }
+
+    fn mouse_up_at(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button == MouseButton::Middle && !matches!(self.drag, Some(Drag::Pan { .. })) {
             return;
         }
@@ -512,6 +596,7 @@ impl CanvasView {
             ("space", false, _) => {
                 self.space_held = true;
                 cx.notify();
+                self.refresh_cursor(cx);
             }
             _ => {}
         }
@@ -526,6 +611,7 @@ impl CanvasView {
         if event.keystroke.key == "space" {
             self.space_held = false;
             cx.notify();
+            self.refresh_cursor(cx);
         }
     }
 }

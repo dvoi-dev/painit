@@ -18,11 +18,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Corners, DispatchPhase, Entity, EventEmitter,
-    FocusHandle, Focusable, HitboxBehavior, Hsla, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, ScrollEvent,
-    SharedString, Task, TextAlign, Window, actions, canvas, div, fill, point, prelude::*, px, rgb,
-    size,
+    AnyElement, App, Bounds, ClickEvent, Context, Corners, CursorStyle, DispatchPhase, Entity,
+    EventEmitter, FocusHandle, Focusable, HitboxBehavior, Hsla, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point,
+    ScrollEvent, SharedString, Task, TextAlign, Window, actions, canvas, div, fill, point,
+    prelude::*, px, rgb, size,
 };
 use painit_core::graph::{
     Body, Forces, GraphColor, GraphConfig, GraphSource, Layout, LocalOptions, Node, NodeKind, STEP,
@@ -737,6 +737,8 @@ impl GraphView {
             last: event.position,
             moved: false,
         });
+        // Repaint so the cursor turns into a closed hand while dragging.
+        cx.notify();
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -1139,6 +1141,7 @@ impl GraphView {
             .flex_row()
             .items_center()
             .justify_between()
+            .cursor_default()
             .child(left)
             .child(right)
     }
@@ -1161,6 +1164,7 @@ impl GraphView {
             .items_center()
             .justify_center()
             .gap(px(10.0))
+            .cursor_default()
             .child(icon(IconName::Graph, 28.0, theme.outline))
             .child(
                 div()
@@ -1278,6 +1282,19 @@ impl gpui::Render for GraphView {
                                 view.theme,
                             )
                         };
+                        // A node can be clicked and the canvas pans by dragging:
+                        // show what the pointer can do with a hand.
+                        let dragging = paint_entity.read(cx).drag.is_some();
+                        window.set_cursor_style(
+                            if dragging {
+                                CursorStyle::ClosedHand
+                            } else if hovered.is_some() {
+                                CursorStyle::PointingHand
+                            } else {
+                                CursorStyle::OpenHand
+                            },
+                            &hitbox,
+                        );
                         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
                             let node_scale = scale.clamp(0.5, 2.0);
                             let line_width = line_multiplier * node_scale;
@@ -1653,9 +1670,9 @@ fn count_as_f32(value: usize) -> f32 {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use super::{CreatedLookup, GraphView, PanelState, arrowhead, lock_layout};
+    use super::{CreatedLookup, GraphView, HEADER_HEIGHT, PanelState, arrowhead, lock_layout};
     use crate::theme::Theme;
-    use gpui::{AppContext as _, point, px};
+    use gpui::{AppContext as _, Modifiers, MouseButton, VisualTestContext, point, px};
     use painit_core::graph::{GraphConfig, GraphSource};
 
     #[test]
@@ -1736,6 +1753,82 @@ mod tests {
             assert_eq!(positions(view), before);
             assert!(lock_layout(&view.layout).alpha > 0.0, "reheated");
         });
+    }
+
+    fn cursor_style(visual: &VisualTestContext) -> Option<String> {
+        visual.read(|cx| {
+            cx.debug_state()
+                .get("windows")
+                .and_then(|windows| windows.get(0))
+                .and_then(|window| window.get("cursor_style"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        })
+    }
+
+    fn draw(visual: &mut VisualTestContext) {
+        visual.update(|window, _| window.refresh());
+        visual.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_graph_shows_what_the_pointer_can_do(cx: &mut gpui::TestAppContext) {
+        let first = source(&[("a.md", "[[b]]"), ("b.md", "x")]);
+        let (view, visual) = cx.add_window_view(|window, cx| {
+            let view = GraphView::new(cx, first, None, None, Theme::default());
+            window.focus(&view.focus_handle, cx);
+            view
+        });
+        draw(visual);
+        let (bounds, node) = view.read_with(visual, |view, _| {
+            let position = {
+                let layout = lock_layout(&view.layout);
+                let body = layout.bodies.first().expect("a node body");
+                let position = (body.x, body.y);
+                drop(layout);
+                position
+            };
+            (view.bounds, view.to_screen(position.0, position.1))
+        });
+        let empty = point(
+            bounds.origin.x + px(24.0),
+            bounds.origin.y + px(HEADER_HEIGHT + 60.0),
+        );
+        view.read_with(visual, |view, _| {
+            assert!(
+                view.hit_test(empty).is_none(),
+                "the empty corner must not hold a node"
+            );
+        });
+        assert!(bounds.contains(&node), "the node is on screen");
+
+        // The canvas pans by dragging and a node can be clicked.
+        visual.simulate_mouse_move(empty, None, Modifiers::default());
+        draw(visual);
+        assert_eq!(cursor_style(visual).as_deref(), Some("OpenHand"));
+
+        visual.simulate_mouse_move(node, None, Modifiers::default());
+        draw(visual);
+        assert_eq!(cursor_style(visual).as_deref(), Some("PointingHand"));
+
+        // Dragging a node closes the hand until the button is released.
+        visual.simulate_mouse_down(node, MouseButton::Left, Modifiers::default());
+        draw(visual);
+        assert_eq!(cursor_style(visual).as_deref(), Some("ClosedHand"));
+        let moved = point(node.x + px(10.0), node.y);
+        visual.simulate_mouse_move(moved, Some(MouseButton::Left), Modifiers::default());
+        draw(visual);
+        assert_eq!(cursor_style(visual).as_deref(), Some("ClosedHand"));
+        visual.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
+        draw(visual);
+        assert_eq!(cursor_style(visual).as_deref(), Some("PointingHand"));
+
+        // The toolbar strip keeps the arrow.
+        let viewport = visual.update(|window, _| window.viewport_size());
+        let strip = point(viewport.width / 2.0, px(20.0));
+        visual.simulate_mouse_move(strip, None, Modifiers::default());
+        draw(visual);
+        assert_eq!(cursor_style(visual).as_deref(), Some("Arrow"));
     }
 
     #[gpui::test]

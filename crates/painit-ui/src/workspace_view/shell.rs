@@ -98,6 +98,7 @@ impl WorkspaceView {
         let active = self.sidebar_resize.is_some_and(|drag| drag.edge == edge);
         let mut handle = div()
             .id(id)
+            .debug_selector(move || id.to_owned())
             .absolute()
             .top_0()
             .bottom_0()

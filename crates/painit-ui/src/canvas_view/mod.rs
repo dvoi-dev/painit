@@ -22,10 +22,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use gpui::{
-    AnyElement, App, Bounds, ClipboardItem, Context, Corners, Edges, Entity, EventEmitter,
-    FocusHandle, Focusable, Hitbox, HitboxBehavior, Hsla, IntoElement, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Render,
-    ScrollEvent, SharedString, Subscription, TextAlign, Window, canvas, div, fill, point,
+    AnyElement, App, Bounds, ClipboardItem, Context, Corners, CursorStyle, Edges, Entity,
+    EventEmitter, FocusHandle, Focusable, Hitbox, HitboxBehavior, Hsla, IntoElement, KeyDownEvent,
+    KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels,
+    Render, ScrollEvent, SharedString, Subscription, TextAlign, Window, canvas, div, fill, point,
     prelude::*, px, size,
 };
 
@@ -260,6 +260,10 @@ pub struct CanvasView {
     drag: Option<Drag>,
     /// What the current drag collected when it first moved.
     drag_cache: Option<DragCache>,
+    /// Where the pointer last was, in window pixels.
+    pointer: gpui::Point<Pixels>,
+    /// The cursor the pointer position and interaction ask for.
+    cursor: CursorStyle,
     space_held: bool,
     editing: Option<EditMode>,
     editor: Entity<TextArea>,

@@ -43,9 +43,8 @@ impl Render for CanvasView {
                     },
                     move |bounds, hitbox, window, cx| {
                         paint_entity.update(cx, |view, cx| {
-                            view.paint(bounds, window, cx);
+                            view.paint(bounds, &hitbox, window, cx);
                         });
-                        let _ = hitbox;
                     },
                 )
                 .size_full(),

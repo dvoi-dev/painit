@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable,
+    AnyElement, App, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle, Focusable,
     HitboxBehavior, ImageSource, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, ScrollHandle,
     SharedString, Styled, Window, canvas, div, img, point, prelude::*, px,
@@ -2350,6 +2350,7 @@ impl PdfView {
             .border_color(theme.border)
             .text_color(theme.foreground)
             .text_size(px(FONT_UI_SMALL))
+            .cursor_pointer()
             .hover(|style| style.bg(theme.hover))
             .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
             .child(label)
@@ -2573,6 +2574,7 @@ impl PdfView {
                         } else {
                             theme.foreground
                         })
+                        .cursor_pointer()
                         .hover(|style| style.bg(theme.hover))
                         .on_click(cx.listener(move |this, _, _, cx| this.goto_page(page, cx)))
                         .child(SharedString::from(item.title.clone())),
@@ -2689,6 +2691,9 @@ impl PdfView {
                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
             },
             move |_bounds, hitbox, window, _cx| {
+                // The page is text: a click places a selection and a drag
+                // extends it.
+                window.set_cursor_style(CursorStyle::IBeam, &hitbox);
                 let down = entity.clone();
                 let target = hitbox.clone();
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
@@ -2718,6 +2723,8 @@ impl PdfView {
             },
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
         .into_any_element()
     }
@@ -2758,6 +2765,7 @@ impl PdfView {
             .flex()
             .flex_col()
             .p(px(4.0))
+            .cursor_default()
             .rounded(px(RADIUS_S))
             .bg(theme.panel)
             .border_1()
@@ -5114,5 +5122,30 @@ mod tests {
         let saved = std::fs::read_to_string(&sidecar).expect("sidecar written");
         let parsed = painit_core::PdfAnnotations::parse(&saved).expect("sidecar parses");
         assert!(parsed.annotations.is_empty());
+    }
+
+    #[gpui::test]
+    fn the_pdf_page_shows_a_text_cursor(cx: &mut gpui::TestAppContext) {
+        let fixture = pages_fixture();
+        let root = fixture.parent().expect("fixtures folder").to_path_buf();
+        let (view, visual) = cx.add_window_view(|_, cx| PdfView::new(cx, fixture, root));
+        for _ in 0..4 {
+            view.update(visual, |_, cx| cx.notify());
+            visual.run_until_parked();
+        }
+        let page = view.read_with(visual, |view, _| *view.page_bounds.borrow());
+        let page = page.expect("the page is laid out");
+        visual.simulate_mouse_move(page.center(), None, gpui::Modifiers::default());
+        view.update(visual, |_, cx| cx.notify());
+        visual.run_until_parked();
+        let style = visual.read(|cx| {
+            cx.debug_state()
+                .get("windows")
+                .and_then(|windows| windows.get(0))
+                .and_then(|window| window.get("cursor_style"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        });
+        assert_eq!(style.as_deref(), Some("IBeam"));
     }
 }

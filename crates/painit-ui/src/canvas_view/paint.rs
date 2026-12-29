@@ -13,10 +13,12 @@ impl CanvasView {
     pub(super) fn paint(
         &mut self,
         bounds: Bounds<Pixels>,
+        hitbox: &Hitbox,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let theme = self.theme;
+        window.set_cursor_style(self.cursor, hitbox);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             self.paint_grid(window, theme);
             self.refresh_previews(cx);

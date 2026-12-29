@@ -1717,6 +1717,17 @@ impl Render for WorkspaceView {
                 .child(self.render_status_bar(cx));
         }
 
+        // Keep the resize cursor while a sidebar is being dragged, even after
+        // the pointer leaves the thin handle it started on.
+        if self.sidebar_resize.is_some() {
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .cursor(gpui::CursorStyle::ResizeLeftRight),
+            );
+        }
+
         root = root.child(self.render_update_prompt(cx));
 
         if self.loading {

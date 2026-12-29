@@ -372,3 +372,57 @@ fn a_preview_of_a_canvas_changed_outside_is_loaded_again(cx: &mut TestAppContext
     wait_for_disk_check(visual);
     view.read_with(visual, |view, _| assert!(has_minimap(view)));
 }
+
+fn cursor_style(visual: &VisualTestContext) -> Option<String> {
+    visual.read(|cx| {
+        cx.debug_state()
+            .get("windows")
+            .and_then(|windows| windows.get(0))
+            .and_then(|window| window.get("cursor_style"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    })
+}
+
+#[gpui::test]
+fn the_canvas_shows_what_the_pointer_can_do(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let (view, visual) = open(cx, directory.path(), BOARD);
+    let inside = at(&view, visual, 130.0, 60.0);
+
+    // Over a card the pointer can grab it.
+    visual.simulate_mouse_move(inside, None, Modifiers::default());
+    draw(visual);
+    assert_eq!(cursor_style(visual).as_deref(), Some("OpenHand"));
+
+    // While the card is dragged the hand closes, and opens again on release.
+    visual.simulate_mouse_down(inside, MouseButton::Left, Modifiers::default());
+    draw(visual);
+    assert_eq!(cursor_style(visual).as_deref(), Some("ClosedHand"));
+    visual.simulate_mouse_up(inside, MouseButton::Left, Modifiers::default());
+    draw(visual);
+    assert_eq!(cursor_style(visual).as_deref(), Some("OpenHand"));
+
+    // A selected card shows the resize cursor of the handle under the pointer.
+    view.update(visual, |view, _| {
+        view.scene.selection = Selection::only_node("a");
+    });
+    draw(visual);
+    let corner = at(&view, visual, 260.0, 120.0);
+    visual.simulate_mouse_move(corner, None, Modifiers::default());
+    draw(visual);
+    assert_eq!(
+        cursor_style(visual).as_deref(),
+        Some("ResizeUpLeftDownRight")
+    );
+    let edge = at(&view, visual, 260.0, 60.0);
+    visual.simulate_mouse_move(edge, None, Modifiers::default());
+    draw(visual);
+    assert_eq!(cursor_style(visual).as_deref(), Some("ResizeLeftRight"));
+
+    // Chrome over the canvas keeps the arrow, and its buttons point.
+    let settings = visual.debug_bounds("canvas-settings").expect("settings");
+    visual.simulate_mouse_move(settings.center(), None, Modifiers::default());
+    draw(visual);
+    assert_eq!(cursor_style(visual).as_deref(), Some("PointingHand"));
+}

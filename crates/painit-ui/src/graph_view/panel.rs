@@ -335,6 +335,7 @@ pub(super) fn render_panel(
         .bg(theme.surface_high)
         .shadow_md()
         .text_color(theme.foreground)
+        .cursor_default()
         .child(header)
         .child(body)
         .into_any_element()
@@ -497,6 +498,9 @@ impl GraphView {
         canvas(
             |bounds, window, _cx| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             move |bounds, hitbox, window, cx| {
+                // A canvas draws no hitbox cursor of its own: a style set on
+                // the element is never read, so record it for this hitbox.
+                window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
                 let fraction = {
                     let view = paint_entity.read(cx);
                     let value = slider.value(&view.config, view.local_options);
@@ -553,7 +557,6 @@ impl GraphView {
         )
         .flex_1()
         .h(px(16.0))
-        .cursor_pointer()
         .into_any_element()
     }
 

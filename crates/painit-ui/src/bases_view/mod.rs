@@ -1574,7 +1574,7 @@ impl BasesView {
             .as_ref()
             .is_some_and(|target| target.row == row_ix);
         if matches!(style.drag, DragMode::Draggable) && !editing {
-            card = card.on_drag(
+            card = card.cursor_grab().on_drag(
                 CardDrag {
                     path: row.file.path.clone(),
                     title: row_title(row).into(),

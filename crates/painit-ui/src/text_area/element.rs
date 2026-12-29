@@ -9,8 +9,10 @@ impl Render for TextArea {
         self.rebuild_rows(width, window);
         self.rendered_width = Some(width);
         let single_line = self.buffer.mode == InputMode::SingleLine;
+        let key_context = self.key_context;
         let mut root = div()
             .id(self.key_context)
+            .debug_selector(move || key_context.to_owned())
             .key_context(self.key_context)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))

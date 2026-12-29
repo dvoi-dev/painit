@@ -2,7 +2,7 @@
 
 use std::rc::Rc;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 use painit_core::NoteId;
 
 use crate::backend::AppUpdateInfo;
@@ -185,4 +185,61 @@ impl gpui::Render for Shown {
     ) -> impl gpui::IntoElement {
         self.0.clone()
     }
+}
+
+fn cursor_style(visual: &VisualTestContext) -> Option<String> {
+    visual.read(|cx| {
+        cx.debug_state()
+            .get("windows")
+            .and_then(|windows| windows.get(0))
+            .and_then(|window| window.get("cursor_style"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    })
+}
+
+fn draw_window(visual: &mut VisualTestContext) {
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn the_workspace_shows_what_the_pointer_can_do(cx: &mut TestAppContext) {
+    let (view, _) = setup(cx, &[("a.md", "a\n")]);
+    let shown = view.clone();
+    let window = cx.add_window(|_, _| Shown(shown));
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    view.update(&mut visual, |_view, cx| cx.notify());
+    draw_window(&mut visual);
+
+    // The editor takes text input, so the pointer is an I-beam over it.
+    let editor = visual
+        .debug_bounds("Editor")
+        .expect("editor bounds")
+        .center();
+    visual.simulate_mouse_move(editor, None, Modifiers::default());
+    draw_window(&mut visual);
+    assert_eq!(cursor_style(&visual).as_deref(), Some("IBeam"));
+
+    // The sidebar edge resizes, and keeps that cursor while the pointer moves
+    // off the thin handle into the sidebar.
+    let handle = visual
+        .debug_bounds("left-sidebar-resize")
+        .expect("left sidebar handle")
+        .center();
+    visual.simulate_mouse_move(handle, None, Modifiers::default());
+    draw_window(&mut visual);
+    assert_eq!(cursor_style(&visual).as_deref(), Some("ResizeLeftRight"));
+    visual.simulate_mouse_down(handle, MouseButton::Left, Modifiers::default());
+    let inside = point(handle.x - px(60.0), handle.y);
+    visual.simulate_mouse_move(inside, Some(MouseButton::Left), Modifiers::default());
+    draw_window(&mut visual);
+    assert_eq!(cursor_style(&visual).as_deref(), Some("ResizeLeftRight"));
+    visual.simulate_mouse_up(inside, MouseButton::Left, Modifiers::default());
+    draw_window(&mut visual);
+
+    // Back over the editor the I-beam returns.
+    visual.simulate_mouse_move(editor, None, Modifiers::default());
+    draw_window(&mut visual);
+    assert_eq!(cursor_style(&visual).as_deref(), Some("IBeam"));
 }

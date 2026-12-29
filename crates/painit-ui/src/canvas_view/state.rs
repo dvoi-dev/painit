@@ -77,6 +77,8 @@ impl CanvasView {
             theme,
             hovered: None,
             drag: None,
+            pointer: point(px(0.0), px(0.0)),
+            cursor: CursorStyle::Arrow,
             space_held: false,
             editing: None,
             editor,

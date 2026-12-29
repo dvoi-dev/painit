@@ -104,6 +104,7 @@ impl CanvasView {
             .on_mouse_down(MouseButton::Left, cx.listener(press))
             .on_mouse_down(MouseButton::Middle, cx.listener(press))
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .cursor_default()
     }
 
     pub(super) fn render_controls(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -521,6 +522,7 @@ impl CanvasView {
                 .bg(self.theme.surface_lowest)
                 .border_1()
                 .border_color(self.theme.border)
+                .cursor_text()
                 .child(self.editor.clone())
                 .into_any_element(),
         )
