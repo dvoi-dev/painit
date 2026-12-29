@@ -416,6 +416,17 @@ pub struct PluginKeyBinding {
     pub keys: Vec<String>,
 }
 
+/// One Markdown snippet declared by a declarative snippet pack.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginSnippet {
+    /// Text typed in the editor to trigger expansion.
+    pub trigger: String,
+    /// Markdown inserted when the trigger fires.
+    pub body: String,
+    /// Optional description shown in the slash menu.
+    pub description: Option<String>,
+}
+
 /// Notes and non-Markdown attachments discovered by scanning a vault.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VaultScan {
@@ -1461,6 +1472,16 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(Vec::new())
     }
 
+    /// Resolves the snippets declared by an enabled declarative snippet pack.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the plugin is not a snippet pack or cannot
+    /// be loaded.
+    fn snippets_for(&self, _id: &PluginId) -> Result<Vec<PluginSnippet>, BackendError> {
+        Ok(Vec::new())
+    }
+
     /// Applies every enabled Wasm plugin's Markdown transform in plugin id
     /// order.
     ///
@@ -1604,6 +1625,7 @@ pub trait UiBackend: Send + Sync + 'static {
     ) -> Result<Option<String>, BackendError> {
         Ok(None)
     }
+
 }
 
 #[cfg(test)]
