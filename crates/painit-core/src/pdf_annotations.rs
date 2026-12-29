@@ -289,9 +289,10 @@ mod tests {
         let parsed = PdfAnnotations::parse(sparse).expect("sparse sidecar");
         assert_eq!(parsed.version, ANNOTATIONS_VERSION);
         assert_eq!(parsed.annotations.len(), 1);
-        assert_eq!(parsed.annotations[0].id, 7);
-        assert_eq!(parsed.annotations[0].note, "");
-        assert_eq!(parsed.annotations[0].created_ms, 0);
+        let annotation = parsed.annotations.first().expect("parsed annotation");
+        assert_eq!(annotation.id, 7);
+        assert_eq!(annotation.note, "");
+        assert_eq!(annotation.created_ms, 0);
     }
 
     #[test]
