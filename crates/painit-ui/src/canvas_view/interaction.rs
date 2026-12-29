@@ -60,7 +60,7 @@ impl CanvasView {
     /// The cursor style for the pointer at `local` and the board point `at`:
     /// resize arrows on handles, a crosshair on connectors, a hand on
     /// draggable cards and a closed hand while something is being dragged.
-    fn cursor_at(&self, local: Point, at: Point) -> CursorStyle {
+    pub(super) fn cursor_at(&self, local: Point, at: Point) -> CursorStyle {
         if let Some(drag) = &self.drag {
             return match drag {
                 Drag::Pan { .. } | Drag::Move { .. } => CursorStyle::ClosedHand,
@@ -513,6 +513,7 @@ impl CanvasView {
             self.viewport.pan(dx, dy);
         }
         cx.notify();
+        self.refresh_cursor(cx);
     }
 
     pub(super) fn key_down(

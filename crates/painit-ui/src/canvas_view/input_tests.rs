@@ -403,13 +403,20 @@ fn the_canvas_shows_what_the_pointer_can_do(cx: &mut TestAppContext) {
     draw(visual);
     assert_eq!(cursor_style(visual).as_deref(), Some("OpenHand"));
 
-    // A selected card shows the resize cursor of the handle under the pointer.
-    view.update(visual, |view, _| {
-        view.scene.selection = Selection::only_node("a");
+    // A selected card shows the resize cursor of the handle under the pointer,
+    // even when the selection changed under a stationary pointer.
+    view.update(visual, |view, cx| {
+        view.scene.selection.clear();
+        cx.notify();
     });
-    draw(visual);
     let corner = at(&view, visual, 260.0, 120.0);
     visual.simulate_mouse_move(corner, None, Modifiers::default());
+    draw(visual);
+    assert_eq!(cursor_style(visual).as_deref(), Some("OpenHand"));
+    view.update(visual, |view, cx| {
+        view.scene.selection = Selection::only_node("a");
+        cx.notify();
+    });
     draw(visual);
     assert_eq!(
         cursor_style(visual).as_deref(),

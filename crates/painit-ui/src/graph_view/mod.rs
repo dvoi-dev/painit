@@ -807,6 +807,14 @@ impl GraphView {
                 cx.emit(GraphEvent::OpenNote(node.id.clone()));
             }
         }
+        // The node under the release point decides the cursor now; the drag
+        // itself never updated the hovered node.
+        let hit = if self.over_chrome(event.position) {
+            None
+        } else {
+            self.hit_test(event.position)
+        };
+        self.set_hovered(hit, cx);
         cx.notify();
     }
 
@@ -1822,6 +1830,13 @@ mod tests {
         visual.simulate_mouse_up(moved, MouseButton::Left, Modifiers::default());
         draw(visual);
         assert_eq!(cursor_style(visual).as_deref(), Some("PointingHand"));
+
+        // Releasing over empty canvas drops the node hover: the cursor is the
+        // canvas hand again, without waiting for another mouse move.
+        visual.simulate_mouse_down(node, MouseButton::Left, Modifiers::default());
+        visual.simulate_mouse_up(empty, MouseButton::Left, Modifiers::default());
+        draw(visual);
+        assert_eq!(cursor_style(visual).as_deref(), Some("OpenHand"));
 
         // The toolbar strip keeps the arrow.
         let viewport = visual.update(|window, _| window.viewport_size());

@@ -18,6 +18,11 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         let theme = self.theme;
+        // Recomputed here, not only on pointer input: the board under a
+        // stationary pointer can change (zoom, pan, selection, edits).
+        let local = self.local(self.pointer);
+        let at = self.to_canvas(self.pointer);
+        self.cursor = self.cursor_at(local, at);
         window.set_cursor_style(self.cursor, hitbox);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             self.paint_grid(window, theme);

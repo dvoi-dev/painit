@@ -1670,6 +1670,8 @@ impl BasesView {
             |_, (), _, _| {},
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full();
         self.render_items("bases-cards", cx)
             .relative()
