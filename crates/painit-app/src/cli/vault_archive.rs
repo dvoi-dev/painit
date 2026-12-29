@@ -183,13 +183,13 @@ fn args_version() -> String {
 }
 
 fn backup_usage() -> String {
-    "painit vault backup\n\
+    "painit backup\n\
      \n\
      Usage:\n\
      \u{20} painit backup [options] <archive.zip>\n\
      \n\
-     Writes every visible file of the vault into a ZIP archive outside the vault.\n\
-     `.git` and `.trash` folders are left out.\n\
+     Writes every regular file of the vault into a ZIP archive outside the vault.\n\
+     `.git`, `.trash`, and symbolic links are left out.\n\
      \n\
      Options:\n\
      \u{20} --vault <folder>  Vault folder (default: PAINIT_VAULT, else the current folder)\n\
@@ -198,7 +198,7 @@ fn backup_usage() -> String {
 }
 
 fn restore_usage() -> String {
-    "painit vault restore\n\
+    "painit restore\n\
      \n\
      Usage:\n\
      \u{20} painit restore <archive.zip> <folder>\n\
@@ -212,7 +212,7 @@ fn restore_usage() -> String {
 }
 
 fn export_usage() -> String {
-    "painit vault export-html\n\
+    "painit export-html\n\
      \n\
      Usage:\n\
      \u{20} painit export-html [options] <folder>\n\
@@ -265,5 +265,15 @@ mod tests {
     fn leaves_other_subcommands_to_the_launch_path() {
         assert!(run_subcommand(&args(&["search"])).is_none());
         assert!(run_subcommand(&args(&["--vault", "/vault"])).is_none());
+    }
+
+    #[test]
+    fn per_command_help_uses_the_real_command_names() {
+        assert!(backup_usage().starts_with("painit backup\n"));
+        assert!(restore_usage().starts_with("painit restore\n"));
+        assert!(export_usage().starts_with("painit export-html\n"));
+        let backup = backup_usage();
+        assert!(backup.contains("every regular file"), "{backup}");
+        assert!(backup.contains("symbolic links"), "{backup}");
     }
 }
