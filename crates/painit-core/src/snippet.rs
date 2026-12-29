@@ -135,7 +135,7 @@ mod tests {
         let snippets = vec![snippet(";todo", "- [ ] ")];
         let before = "héllo ;todo";
         let found = trigger(before, &snippets).expect("triggers");
-        assert_eq!(before.get(found.range.clone()), Some(";todo"));
+        assert_eq!(before.get(found.range), Some(";todo"));
     }
 
     #[test]
