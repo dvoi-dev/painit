@@ -18,6 +18,7 @@ Architecture Decision Records document significant architectural, tooling, and s
 | [0010](0010-milestone-minor-versions.md) | MINOR Versions for Major Features Only | Accepted | 2026-12-23 |
 | [0011](0011-plugin-permission-per-user.md) | Plugin Permission Belongs to the User, Not the Vault | Accepted | 2026-12-23 |
 | [0012](0012-open-ai-workflow-and-slimmer-rules.md) | Open AI Workflow and Slimmer Rules | Accepted | 2026-12-24 |
+| [0013](0013-pdf-annotation-sidecar.md) | PDF Annotation Sidecar | Accepted | 2026-12-29 |
 
 Number 0004 was never used.
 

@@ -190,6 +190,105 @@ impl WorkspaceView {
         (self.loaded_note.as_ref() == Some(&note)).then_some(note)
     }
 
+    /// Inserts a PDF quote with its link into the active Markdown note, or
+    /// opens the last Markdown note and appends it there.
+    pub(super) fn insert_pdf_quote(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        if let Some(note) = self.attachable_note() {
+            if self.insert_quote(&note, &text, false, cx) {
+                self.report_quote_inserted(&note, cx);
+            }
+            cx.notify();
+            return;
+        }
+        let target = self.last_markdown_note.clone().filter(|note| {
+            self.session
+                .index()
+                .is_some_and(|index| index.contains(note))
+        });
+        let Some(target) = target else {
+            self.status = "Open a note to insert the quote".to_owned();
+            cx.notify();
+            return;
+        };
+        self.reveal_note_for_quote(target.clone(), cx);
+        if self.insert_quote(&target, &text, true, cx) {
+            self.report_quote_inserted(&target, cx);
+        }
+        cx.notify();
+    }
+
+    fn report_quote_inserted(&mut self, note: &NoteId, cx: &mut Context<Self>) {
+        let title = self
+            .session
+            .note_title(note)
+            .unwrap_or(note.as_str())
+            .to_owned();
+        let status = format!("Inserted quote into {title}");
+        self.status = status.clone();
+        // The editor's deferred change event sets the status to "Unsaved
+        // changes"; restore the quote result after it runs.
+        let workspace = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                this.status = status;
+                cx.notify();
+            });
+        });
+    }
+
+    /// Opens `note` in the focused pane and focuses the editor.
+    fn reveal_note_for_quote(&mut self, note: NoteId, cx: &mut Context<Self>) {
+        self.commit_active_preedit(cx);
+        match self.session.open_note(note.clone()) {
+            Ok(tab) => {
+                self.apply_default_view(tab);
+                self.file_selection = Some(note);
+                self.overlay = Overlay::None;
+                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                self.pending_focus = Some(FocusTarget::Editor);
+                self.status = self.session.status().to_owned();
+            }
+            Err(error) => self.status = error.to_string(),
+        }
+    }
+
+    /// Inserts `text` into the loaded note at the caret, or appends it after
+    /// a blank line when `append` is set.
+    fn insert_quote(
+        &mut self,
+        note: &NoteId,
+        text: &str,
+        append: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.loaded_note.as_ref() != Some(note) {
+            return false;
+        }
+        self.commit_active_preedit(cx);
+        let mut insert = text.to_owned();
+        if append {
+            let content = self.editor.read(cx).content().to_owned();
+            let end = content.len();
+            if !content.is_empty() {
+                if content.ends_with('\n') {
+                    insert.insert(0, '\n');
+                } else {
+                    insert.insert_str(0, "\n\n");
+                }
+            }
+            insert.push('\n');
+            self.editor
+                .update(cx, |editor, cx| editor.set_selection(end, end, cx));
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.insert_text(&insert, cx));
+        self.pending_focus = Some(FocusTarget::Editor);
+        true
+    }
+
     /// Inserts embeds for `attachments` at the editor's cursor and returns
     /// whether anything was inserted.
     pub(super) fn insert_attachments(

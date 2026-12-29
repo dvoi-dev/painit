@@ -4824,3 +4824,47 @@ fn an_agent_write_refreshes_the_editor_and_status(cx: &mut gpui::TestAppContext)
         assert_eq!(view.session.status(), "Wrote note.md");
     });
 }
+
+#[gpui::test]
+fn a_pdf_quote_goes_to_the_active_or_last_markdown_note(cx: &mut gpui::TestAppContext) {
+    let (_memory, view) = workspace_with(cx, &[("alpha.md", "Intro\n")]);
+    view.update(cx, |view, cx| {
+        view.insert_pdf_quote("> page\n\n[[pages.pdf#page=1]]".into(), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.editor.read(cx).content(),
+            "> page\n\n[[pages.pdf#page=1]]Intro\n"
+        );
+        assert_eq!(view.status, "Inserted quote into alpha");
+    });
+
+    // With a PDF tab active, the quote opens the last Markdown note and
+    // appends after a blank line instead of replacing the PDF tab.
+    view.update(cx, |view, cx| {
+        view.open_external_in_new_tab("notes/Paper.pdf".into(), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(
+            view.session.active_note().map(NoteId::as_str),
+            Some("notes/Paper.pdf")
+        );
+    });
+    view.update(cx, |view, cx| {
+        view.insert_pdf_quote("> other\n\n[[notes/Paper.pdf#page=1]]".into(), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        assert_eq!(
+            view.editor.read(cx).content(),
+            "> page\n\n[[pages.pdf#page=1]]Intro\n\n> other\n\n[[notes/Paper.pdf#page=1]]\n"
+        );
+        assert_eq!(
+            view.session.active_note().map(NoteId::as_str),
+            Some("alpha.md")
+        );
+        assert_eq!(view.status, "Inserted quote into alpha");
+    });
+}

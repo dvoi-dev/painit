@@ -6,10 +6,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - Manual check of IME, HiDPI, and clean shutdown on Wayland and X11
 
-## PDF
-
-- Persistent PDF annotations: highlights and notes, an annotation sidebar, and inserting a quote with a link into a note
-
 ## Editor
 
 - Apply declarative snippet packs in the editor from a Tab trigger or the slash menu
@@ -42,7 +38,7 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 1. **Linux Release & Stability:** Wayland/X11 manual check (owner).
 2. **Non-UI features:** snippet packs, plugin development, and backup and export.
 3. **Accessibility:** keyboard focus and screen reader support, before new UI surfaces land.
-4. **UI features:** PDF annotations and the Bases chart view.
+4. **UI features:** the Bases chart view.
 5. **Localized interface:** German first, once the strings of the features above exist.
 6. **Windows and macOS packages:** last, once the feature set is stable.
 7. **Design update:** when the owner allows it.

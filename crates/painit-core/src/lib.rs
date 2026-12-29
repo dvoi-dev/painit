@@ -23,6 +23,7 @@ pub mod markdown;
 pub mod note;
 pub mod outline;
 pub mod paste;
+pub mod pdf_annotations;
 pub mod pdf_export;
 pub mod periodic;
 pub mod plugin_contract;
@@ -75,6 +76,10 @@ pub use note::{
     validate_folder_path, validate_visible_note_path,
 };
 pub use outline::{SectionMove, SectionPlacement, move_section};
+pub use pdf_annotations::{
+    ANNOTATIONS_SUFFIX, ANNOTATIONS_VERSION, MAX_ANNOTATIONS_BYTES, PdfAnnotation, PdfAnnotations,
+    PdfSelection, annotations_path,
+};
 pub use pdf_export::{PdfExport, export_note_pdf, export_note_pdf_with_report};
 pub use plugin_contract::{
     ButtonState, Capability, CapabilityGrant, CapabilitySet, CommandId, CommandRegistration,

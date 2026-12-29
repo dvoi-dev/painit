@@ -34,10 +34,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{
-    AnyElement, App, Bounds, Context, DispatchPhase, FocusHandle, Focusable, HitboxBehavior,
-    ImageSource, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, ScrollHandle, SharedString,
-    Styled, Window, canvas, div, img, point, prelude::*, px,
+    AnyElement, App, Bounds, Context, DispatchPhase, Entity, FocusHandle, Focusable,
+    HitboxBehavior, ImageSource, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, RenderImage, ScrollHandle,
+    SharedString, Styled, Window, canvas, div, img, point, prelude::*, px,
+};
+use painit_core::pdf_annotations::{
+    MAX_ANNOTATIONS_BYTES, PdfAnnotations, PdfSelection, annotations_path,
 };
 use painit_rich::pdf::{
     Bitmap, Document, OutlineItem, PageSize, Selection, TextItem, TextPos, Theming, copy_text,
@@ -46,7 +49,9 @@ use painit_rich::pdf::{
 };
 
 use crate::preview::{InlineSpan, MarkdownBlock, ParsedMarkdown};
+use crate::text_area::{InputMode, TextArea, TextAreaColors};
 use crate::theme::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_M, RADIUS_S, Theme};
+use crate::vault_files::VaultFiles;
 
 use super::pdf_render::{RENDER_DEADLINE, RenderQueue, render_thumbnail_pages};
 
@@ -68,6 +73,10 @@ const EMBED_MAX_WIDTH: f32 = 1200.0;
 const OUTLINE_WIDTH: f32 = 210.0;
 /// Width of the page-thumbnail sidebar in the viewer.
 const PAGES_WIDTH: f32 = 140.0;
+/// Width of the annotation sidebar in the viewer.
+const ANNOTATIONS_WIDTH: f32 = 240.0;
+/// Height of the annotation note editor in the sidebar.
+const NOTE_EDITOR_HEIGHT: f32 = 64.0;
 /// Width a page thumbnail is scaled to in the sidebar.
 const THUMBNAIL_WIDTH: f32 = 98.0;
 /// Thumbnails rendered ahead on each side of the visible ones.
@@ -76,8 +85,10 @@ const THUMBNAILS_AROUND: usize = 12;
 const THUMBNAILS_SHOWN: usize = 60;
 /// Width of the selection menu in logical pixels.
 const SELECTION_MENU_WIDTH: f32 = 176.0;
-/// Height of the selection menu's three rows.
-const SELECTION_MENU_HEIGHT: f32 = 96.0;
+/// Height of one row of the selection menu.
+const SELECTION_MENU_ROW_HEIGHT: f32 = 32.0;
+/// Height of the selection menu's six rows.
+const SELECTION_MENU_HEIGHT: f32 = SELECTION_MENU_ROW_HEIGHT * 6.0;
 /// Tallest an inline embed may draw, matching the reading view's image cap.
 const EMBED_MAX_HEIGHT: f32 = 420.0;
 /// Rendered embed pages kept for reuse. A long note with many embeds must not
@@ -787,6 +798,12 @@ impl ThumbnailPass {
     }
 }
 
+/// An annotation note open in the sidebar editor.
+struct AnnotationNoteEditor {
+    id: u64,
+    input: Entity<TextArea>,
+}
+
 /// The full PDF viewer tab.
 pub struct PdfView {
     path: PathBuf,
@@ -861,6 +878,22 @@ pub struct PdfView {
     selection_anchor: Option<TextPos>,
     /// Where the selection menu is drawn, relative to the page.
     selection_menu: Option<Point<Pixels>>,
+    /// The annotations loaded from the PDF's sidecar.
+    annotations: PdfAnnotations,
+    /// Highlight boxes per annotation id, in page points.
+    annotation_rects: HashMap<u64, Vec<[f32; 4]>>,
+    /// Counts annotation rectangle passes, so an older result is dropped.
+    annotation_rects_generation: u64,
+    /// The annotation sidebar is on screen.
+    annotations_open: bool,
+    /// The annotation note being edited, if any.
+    editing_note: Option<AnnotationNoteEditor>,
+    /// Why the sidecar could not be read or written, shown in the sidebar.
+    annotation_error: Option<String>,
+    /// The vault files used to save the sidecar; `None` without a vault.
+    files: Option<VaultFiles>,
+    /// Inserts a quote into a note; the workspace supplies this.
+    note_inserter: Option<Rc<dyn Fn(String, &mut App)>>,
 }
 
 impl std::fmt::Debug for PdfView {
@@ -935,15 +968,40 @@ impl PdfView {
             page_bounds: Rc::new(RefCell::new(None)),
             selection_anchor: None,
             selection_menu: None,
+            annotations: PdfAnnotations::default(),
+            annotation_rects: HashMap::new(),
+            annotation_rects_generation: 0,
+            annotations_open: false,
+            editing_note: None,
+            annotation_error: None,
+            files: None,
+            note_inserter: None,
         };
         cx.on_release(|view, cx| {
             release_image(&mut view.image, cx);
             view.clear_second(cx);
             view.reset_thumbnails(cx);
+            if view.finish_note_edit(cx) {
+                view.write_annotations();
+            }
         })
         .detach();
         view.reload(cx);
         view
+    }
+
+    /// Saves annotations through `files`; the workspace passes its vault.
+    #[must_use]
+    pub fn with_files(mut self, files: VaultFiles) -> Self {
+        self.files = Some(files);
+        self
+    }
+
+    /// Sets the callback that inserts a quote into a note.
+    #[must_use]
+    pub fn with_note_inserter(mut self, inserter: Rc<dyn Fn(String, &mut App)>) -> Self {
+        self.note_inserter = Some(inserter);
+        self
     }
 
     /// Applies the workspace theme; a dark ground recolours the page.
@@ -952,6 +1010,12 @@ impl PdfView {
             return;
         }
         self.theme = theme;
+        if let Some(editor) = &self.editing_note {
+            let colors = TextAreaColors::from_theme(&theme);
+            editor
+                .input
+                .update(cx, |input, cx| input.set_colors(colors, cx));
+        }
         self.rendered_key = None;
         self.render_queue.clear_queued();
         release_image(&mut self.second_image, cx);
@@ -1252,6 +1316,11 @@ impl PdfView {
         }
         let (start, end) = resolve_selection(&self.items, page, selection)?;
         let link = link_selection(&self.items, start, end)?;
+        self.link_for(page, link)
+    }
+
+    /// The wikilink `selection` on `page` names, as a selection link writes it.
+    fn link_for(&self, page: usize, selection: Selection) -> Option<String> {
         let file_name = self.path.file_name()?.to_string_lossy();
         let stem = file_name
             .strip_suffix(".pdf")
@@ -1260,7 +1329,7 @@ impl PdfView {
         let number = page.saturating_add(1);
         Some(format!(
             "[[{file_name}#page={number}&selection={}|{stem}, page {number}]]",
-            link.to_value()
+            selection.to_value()
         ))
     }
 
@@ -1300,6 +1369,225 @@ impl PdfView {
         cx.notify();
     }
 
+    /// Adds the current selection as an annotation and returns its id.
+    fn add_selection_annotation(&mut self, cx: &mut Context<Self>) -> Option<u64> {
+        let (page, selection) = self.selection?;
+        let text = self.selected_text()?;
+        let id = self
+            .annotations
+            .add(page, stored_selection(selection), text, unix_millis());
+        self.selection = None;
+        self.highlight_rects.clear();
+        self.selection_menu = None;
+        self.annotation_error = None;
+        self.write_annotations();
+        self.spawn_annotation_rects(cx);
+        cx.notify();
+        Some(id)
+    }
+
+    fn highlight_selection(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.add_selection_annotation(cx);
+    }
+
+    fn annotate_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.add_selection_annotation(cx) {
+            self.annotations_open = true;
+            self.pages_open = false;
+            self.start_note_edit(id, window, cx);
+        }
+    }
+
+    /// Inserts the selection as a quote with its link into a note.
+    fn insert_selection_quote(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selection_quote_text() {
+            self.insert_into_note(text, cx);
+        }
+        self.selection_menu = None;
+        cx.notify();
+    }
+
+    /// Hands `text` to the workspace's note inserter.
+    fn insert_into_note(&mut self, text: String, cx: &mut Context<Self>) {
+        if let Some(inserter) = self.note_inserter.clone() {
+            inserter(text, cx);
+        } else {
+            self.status = Some("No note is open to insert the quote".to_owned());
+        }
+    }
+
+    /// Inserts an annotation's quote, its note when it has one, and its link
+    /// into a note.
+    fn insert_annotation_quote(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(annotation) = self.annotations.get(id).cloned() else {
+            return;
+        };
+        let Some(link) = self.link_for(annotation.page, rich_selection(annotation.selection))
+        else {
+            return;
+        };
+        let text = annotation.quote(&link);
+        self.insert_into_note(text, cx);
+        cx.notify();
+    }
+
+    /// Jumps to an annotation's page and marks its text.
+    fn goto_annotation(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(annotation) = self.annotations.get(id).cloned() else {
+            return;
+        };
+        self.goto_page(annotation.page, cx);
+        self.selection = Some((annotation.page, rich_selection(annotation.selection)));
+        self.highlight_rects.clear();
+        self.spawn_highlight(cx);
+        cx.notify();
+    }
+
+    /// Deletes an annotation and saves the sidecar.
+    fn delete_annotation(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .editing_note
+            .as_ref()
+            .is_some_and(|editor| editor.id == id)
+        {
+            self.editing_note = None;
+            window.focus(&self.focus, cx);
+        }
+        if self.annotations.remove(id) {
+            self.annotation_rects.remove(&id);
+            self.write_annotations();
+            cx.notify();
+        }
+    }
+
+    /// Opens the note editor for an annotation.
+    fn start_note_edit(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .editing_note
+            .as_ref()
+            .is_some_and(|editor| editor.id == id)
+        {
+            return;
+        }
+        if self.editing_note.is_some() && self.finish_note_edit(cx) {
+            self.write_annotations();
+        }
+        let Some(annotation) = self.annotations.get(id) else {
+            return;
+        };
+        let note = annotation.note.clone();
+        let colors = TextAreaColors::from_theme(&self.theme);
+        let input = cx.new(|cx| TextArea::new(cx, InputMode::MultiLine, "Add a note", colors));
+        input.update(cx, |editor, cx| editor.set_content(note, cx));
+        let focus = input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.editing_note = Some(AnnotationNoteEditor { id, input });
+        self.annotations_open = true;
+        self.pages_open = false;
+        cx.notify();
+    }
+
+    /// Reads the open note editor into its annotation; returns whether the
+    /// note changed.
+    fn finish_note_edit(&mut self, cx: &mut App) -> bool {
+        let Some(editor) = self.editing_note.take() else {
+            return false;
+        };
+        let note = editor.input.read(cx).content().to_owned();
+        self.annotations.set_note(editor.id, note, unix_millis())
+    }
+
+    fn commit_note_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.finish_note_edit(cx) {
+            self.write_annotations();
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn cancel_note_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_note = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Writes the annotation sidecar through the vault backend; a failure is
+    /// reported in the annotation sidebar.
+    fn write_annotations(&mut self) {
+        let Some(files) = &self.files else {
+            return;
+        };
+        let path = annotations_path(&self.path);
+        match files.replace(&path, self.annotations.render().as_bytes()) {
+            Ok(()) => self.annotation_error = None,
+            Err(message) => {
+                self.annotation_error = Some(format!("Could not save annotations: {message}"));
+                self.annotations_open = true;
+            }
+        }
+    }
+
+    /// Computes highlight boxes for every annotation on a background task.
+    fn spawn_annotation_rects(&mut self, cx: &mut Context<Self>) {
+        self.annotation_rects_generation = self.annotation_rects_generation.wrapping_add(1);
+        let generation = self.annotation_rects_generation;
+        let Some(document) = self.document.clone() else {
+            self.annotation_rects.clear();
+            return;
+        };
+        let targets: Vec<(u64, usize, Selection)> = self
+            .annotations
+            .annotations
+            .iter()
+            .map(|annotation| {
+                (
+                    annotation.id,
+                    annotation.page,
+                    rich_selection(annotation.selection),
+                )
+            })
+            .collect();
+        if targets.is_empty() {
+            self.annotation_rects.clear();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let rects = cx
+                .background_spawn(async move {
+                    let mut pages: HashMap<usize, Vec<TextItem>> = HashMap::new();
+                    let mut rects: HashMap<u64, Vec<[f32; 4]>> = HashMap::new();
+                    for (id, page, selection) in targets {
+                        let items = pages
+                            .entry(page)
+                            .or_insert_with(|| document.text_items(page).unwrap_or_default());
+                        rects.insert(id, selection_rects_from_items(items, selection));
+                    }
+                    rects
+                })
+                .await;
+            this.update(cx, |view, cx| {
+                if view.annotation_rects_generation == generation {
+                    view.annotation_rects = rects;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The annotation highlight boxes on `page`, in page points.
+    fn annotation_rects_for(&self, page: usize) -> Vec<[f32; 4]> {
+        let mut rects = Vec::new();
+        for annotation in self.annotations.on_page(page) {
+            if let Some(found) = self.annotation_rects.get(&annotation.id) {
+                rects.extend_from_slice(found);
+            }
+        }
+        rects
+    }
+
     fn reload(&mut self, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
@@ -1315,6 +1603,7 @@ impl PdfView {
         self.items = Arc::new(Vec::new());
         self.selection_anchor = None;
         self.selection_menu = None;
+        self.editing_note = None;
         let path = self.path.clone();
         let page = self.page;
         let password = self.password.clone();
@@ -1378,6 +1667,10 @@ impl PdfView {
                 self.items = Arc::new(Vec::new());
                 self.selection_anchor = None;
                 self.selection_menu = None;
+                self.annotations = loaded.annotations;
+                self.annotation_error = loaded.annotation_error;
+                self.annotation_rects.clear();
+                self.editing_note = None;
                 self.status = None;
                 if self.find_open && !self.find_query.trim().is_empty() {
                     self.spawn_find(cx);
@@ -1389,6 +1682,7 @@ impl PdfView {
                 if self.selection.is_some() {
                     self.spawn_highlight(cx);
                 }
+                self.spawn_annotation_rects(cx);
                 self.ensure_items(cx);
             }
             Err(LoadFailure::Encrypted) => {
@@ -1411,6 +1705,9 @@ impl PdfView {
                 self.items = Arc::new(Vec::new());
                 self.selection_anchor = None;
                 self.selection_menu = None;
+                self.annotations = PdfAnnotations::default();
+                self.annotation_rects.clear();
+                self.editing_note = None;
             }
             Err(LoadFailure::Message(message)) => {
                 self.error = Some(message);
@@ -1426,6 +1723,9 @@ impl PdfView {
                 self.items = Arc::new(Vec::new());
                 self.selection_anchor = None;
                 self.selection_menu = None;
+                self.annotations = PdfAnnotations::default();
+                self.annotation_rects.clear();
+                self.editing_note = None;
             }
         }
         cx.notify();
@@ -1806,11 +2106,27 @@ impl PdfView {
 
     /// Opens or closes the page-thumbnail sidebar.
     fn toggle_pages(&mut self, cx: &mut Context<Self>) {
+        if !self.pages_open && self.finish_note_edit(cx) {
+            self.write_annotations();
+        }
         self.pages_open = !self.pages_open;
         if self.pages_open {
+            self.annotations_open = false;
             self.load_thumbnails(cx);
         } else if let Some(pass) = &self.thumbnail_pass {
             pass.cancel();
+        }
+        cx.notify();
+    }
+
+    /// Opens or closes the annotation sidebar.
+    fn toggle_annotations(&mut self, cx: &mut Context<Self>) {
+        if self.annotations_open && self.finish_note_edit(cx) {
+            self.write_annotations();
+        }
+        self.annotations_open = !self.annotations_open;
+        if self.annotations_open {
+            self.pages_open = false;
         }
         cx.notify();
     }
@@ -2097,6 +2413,13 @@ impl PdfView {
                 "pdf-pages-toggle",
                 cx,
                 Self::toggle_pages,
+            ))
+            .child(Self::button(
+                theme,
+                "Annotations",
+                "pdf-annotations-toggle",
+                cx,
+                Self::toggle_annotations,
             ))
             .child(Self::button(
                 theme,
@@ -2400,7 +2723,7 @@ impl PdfView {
         id: &'static str,
         label: &'static str,
         cx: &mut Context<Self>,
-        action: fn(&mut Self, &mut Context<Self>),
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
         div()
@@ -2412,7 +2735,7 @@ impl PdfView {
             .text_color(theme.foreground)
             .cursor_pointer()
             .hover(|style| style.bg(theme.hover))
-            .on_click(cx.listener(move |this, _, _, cx| action(this, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
             .child(label)
             .into_any_element()
     }
@@ -2435,20 +2758,249 @@ impl PdfView {
             .bg(theme.panel)
             .border_1()
             .border_color(theme.border)
-            .child(self.selection_menu_row("pdf-selection-copy", "Copy", cx, Self::copy_selection))
+            .child(
+                self.selection_menu_row("pdf-selection-copy", "Copy", cx, |this, _, cx| {
+                    this.copy_selection(cx);
+                }),
+            )
             .child(self.selection_menu_row(
                 "pdf-selection-quote",
                 "Copy as quote",
                 cx,
-                Self::copy_as_quote,
+                |this, _, cx| {
+                    this.copy_as_quote(cx);
+                },
             ))
             .child(self.selection_menu_row(
                 "pdf-selection-link",
                 "Copy link to selection",
                 cx,
-                Self::copy_selection_link,
+                |this, _, cx| {
+                    this.copy_selection_link(cx);
+                },
+            ))
+            .child(self.selection_menu_row(
+                "pdf-selection-highlight",
+                "Highlight",
+                cx,
+                Self::highlight_selection,
+            ))
+            .child(self.selection_menu_row(
+                "pdf-selection-annotate",
+                "Add note",
+                cx,
+                Self::annotate_selection,
+            ))
+            .child(self.selection_menu_row(
+                "pdf-selection-insert",
+                "Insert into note",
+                cx,
+                |this, _, cx| {
+                    this.insert_selection_quote(cx);
+                },
             ))
             .into_any_element()
+    }
+
+    /// A small button inside an annotation row.
+    fn annotation_button(
+        theme: Theme,
+        label: &'static str,
+        id: SharedString,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) -> AnyElement {
+        div()
+            .id(id)
+            .px(px(6.0))
+            .py(px(2.0))
+            .rounded(px(RADIUS_S))
+            .bg(theme.panel)
+            .border_1()
+            .border_color(theme.border)
+            .text_size(px(FONT_UI_SMALLER))
+            .text_color(theme.foreground)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |this, _, window, cx| action(this, window, cx)))
+            .child(label)
+            .into_any_element()
+    }
+
+    /// The annotation sidebar: every highlight with its note and actions.
+    fn render_annotations(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let mut list = div()
+            .id("pdf-annotation-list")
+            .flex()
+            .flex_1()
+            .min_h(px(0.0))
+            .flex_col()
+            .gap(px(4.0))
+            .overflow_y_scroll()
+            .p(px(6.0));
+        let sorted = self.annotations.sorted();
+        if sorted.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(6.0))
+                    .py(px(6.0))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child("Select text on a page and choose Highlight or Add note."),
+            );
+        }
+        for annotation in sorted {
+            let id = annotation.id;
+            let page = annotation.page;
+            let editing = self
+                .editing_note
+                .as_ref()
+                .is_some_and(|editor| editor.id == id);
+            let mut row = div()
+                .id(SharedString::from(format!("pdf-annotation-{id}")))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .p(px(6.0))
+                .rounded(px(RADIUS_S))
+                .border_1()
+                .border_color(if editing { theme.accent } else { theme.border })
+                .bg(theme.panel)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(FONT_UI_SMALLER))
+                                .text_color(theme.muted)
+                                .child(SharedString::from(format!("Page {}", page + 1))),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("pdf-annotation-delete-{id}")))
+                                .px(px(4.0))
+                                .rounded(px(RADIUS_S))
+                                .text_size(px(FONT_UI_SMALLER))
+                                .text_color(theme.muted)
+                                .cursor_pointer()
+                                .hover(|style| style.bg(theme.hover).text_color(theme.danger))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.delete_annotation(id, window, cx);
+                                }))
+                                .child("×"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("pdf-annotation-quote-{id}")))
+                        .text_size(px(FONT_UI_SMALLER))
+                        .text_color(theme.foreground)
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| this.goto_annotation(id, cx)))
+                        .child(SharedString::from(annotation.text.replace('\n', " "))),
+                );
+            if editing {
+                if let Some(editor) = &self.editing_note {
+                    row = row.child(
+                        div()
+                            .h(px(NOTE_EDITOR_HEIGHT))
+                            .px(px(4.0))
+                            .py(px(2.0))
+                            .rounded(px(RADIUS_S))
+                            .bg(theme.surface_lowest)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(editor.input.clone()),
+                    );
+                }
+                row = row.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(4.0))
+                        .child(Self::annotation_button(
+                            theme,
+                            "Save",
+                            SharedString::from(format!("pdf-annotation-save-{id}")),
+                            cx,
+                            Self::commit_note_edit,
+                        ))
+                        .child(Self::annotation_button(
+                            theme,
+                            "Cancel",
+                            SharedString::from(format!("pdf-annotation-cancel-{id}")),
+                            cx,
+                            Self::cancel_note_edit,
+                        )),
+                );
+            } else {
+                if !annotation.note.trim().is_empty() {
+                    row = row.child(
+                        div()
+                            .text_size(px(FONT_UI_SMALLER))
+                            .text_color(theme.muted)
+                            .child(SharedString::from(annotation.note.clone())),
+                    );
+                }
+                row = row.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(4.0))
+                        .child(Self::annotation_button(
+                            theme,
+                            "Insert",
+                            SharedString::from(format!("pdf-annotation-insert-{id}")),
+                            cx,
+                            move |this, _, cx| this.insert_annotation_quote(id, cx),
+                        ))
+                        .child(Self::annotation_button(
+                            theme,
+                            "Note",
+                            SharedString::from(format!("pdf-annotation-edit-{id}")),
+                            cx,
+                            move |this, window, cx| this.start_note_edit(id, window, cx),
+                        )),
+                );
+            }
+            list = list.child(row);
+        }
+        let mut panel = div()
+            .id("pdf-annotations")
+            .w(px(ANNOTATIONS_WIDTH))
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(theme.border)
+            .bg(theme.panel_alt.opacity(0.4))
+            .child(
+                div()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.muted)
+                    .child(SharedString::from(format!(
+                        "Annotations ({})",
+                        self.annotations.annotations.len()
+                    ))),
+            );
+        if let Some(error) = &self.annotation_error {
+            panel = panel.child(
+                div()
+                    .px(px(10.0))
+                    .pb(px(6.0))
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.danger)
+                    .child(SharedString::from(error.clone())),
+            );
+        }
+        panel.child(list).into_any_element()
     }
 
     fn render_page(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -2458,16 +3010,13 @@ impl PdfView {
                 .sizes
                 .get(self.page)
                 .map_or((0.0, 0.0), |size| (size.width, size.height));
+            let annotation_rects = self.annotation_rects_for(self.page);
             let mut primary = div()
                 .relative()
                 .w(px(width * self.zoom))
                 .h(px(height * self.zoom))
-                .child(page_image_element(
-                    image,
-                    width,
-                    height,
-                    self.zoom,
-                    if self
+                .child({
+                    let selection_rects: &[[f32; 4]] = if self
                         .selection
                         .as_ref()
                         .is_some_and(|(page, _)| *page == self.page)
@@ -2475,9 +3024,24 @@ impl PdfView {
                         self.highlight_rects.as_slice()
                     } else {
                         &[]
-                    },
-                    theme.accent.opacity(0.4),
-                ))
+                    };
+                    page_image_element(
+                        image,
+                        width,
+                        height,
+                        self.zoom,
+                        &[
+                            HighlightLayer {
+                                rects: &annotation_rects,
+                                color: theme.warning.opacity(0.32),
+                            },
+                            HighlightLayer {
+                                rects: selection_rects,
+                                color: theme.accent.opacity(0.4),
+                            },
+                        ],
+                    )
+                })
                 .child(self.render_selection_layer(cx));
             if self.selection_menu.is_some() {
                 primary = primary.child(self.render_selection_menu(cx));
@@ -2494,6 +3058,7 @@ impl PdfView {
                     .sizes
                     .get(partner)
                     .map_or((0.0, 0.0), |size| (size.width, size.height));
+                let partner_annotations = self.annotation_rects_for(partner);
                 let second = self.second_image.as_ref().map_or_else(
                     || {
                         let message = self
@@ -2519,8 +3084,10 @@ impl PdfView {
                             partner_width,
                             partner_height,
                             self.zoom,
-                            &[],
-                            theme.accent.opacity(0.4),
+                            &[HighlightLayer {
+                                rects: &partner_annotations,
+                                color: theme.warning.opacity(0.32),
+                            }],
                         )
                     },
                 );
@@ -2598,7 +3165,9 @@ impl PdfView {
                 .into_any_element();
         }
         let mut body = div().flex().flex_row().flex_1().min_h(px(0.0));
-        if self.pages_open {
+        if self.annotations_open {
+            body = body.child(self.render_annotations(cx));
+        } else if self.pages_open {
             body = body.child(self.render_pages(cx));
         } else if !self.outline.iter().all(|item| item.page.is_none()) {
             body = body.child(self.render_outline(cx));
@@ -2925,6 +3494,8 @@ struct Loaded {
     sizes: Vec<PageSize>,
     title: Option<String>,
     page: usize,
+    annotations: PdfAnnotations,
+    annotation_error: Option<String>,
 }
 
 /// Why a viewer could not load a PDF.
@@ -2951,12 +3522,52 @@ fn load_document(path: PathBuf, page: usize, password: String) -> Result<Loaded,
     })?;
     let sizes = document.sizes();
     let page = page.min(sizes.len().saturating_sub(1));
+    let (annotations, annotation_error) = load_annotations(&path);
     Ok(Loaded {
         sizes,
         title: document.title(),
         document: Arc::new(document),
         page,
+        annotations,
+        annotation_error,
     })
+}
+
+/// Reads the annotation sidecar beside `path`. A missing file is an empty
+/// store; a damaged or oversized one is reported for the annotation sidebar.
+fn load_annotations(path: &Path) -> (PdfAnnotations, Option<String>) {
+    let sidecar = annotations_path(path);
+    let metadata = match std::fs::metadata(&sidecar) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return (PdfAnnotations::default(), None);
+        }
+        Err(error) => {
+            return (
+                PdfAnnotations::default(),
+                Some(format!("Could not read annotations: {error}")),
+            );
+        }
+    };
+    if !metadata.is_file() {
+        return (PdfAnnotations::default(), None);
+    }
+    if metadata.len() > MAX_ANNOTATIONS_BYTES {
+        return (
+            PdfAnnotations::default(),
+            Some("The annotations file is too large to read".to_owned()),
+        );
+    }
+    match std::fs::read_to_string(&sidecar) {
+        Ok(text) => match PdfAnnotations::parse(&text) {
+            Ok(annotations) => (annotations, None),
+            Err(error) => (PdfAnnotations::default(), Some(error)),
+        },
+        Err(error) => (
+            PdfAnnotations::default(),
+            Some(format!("Could not read annotations: {error}")),
+        ),
+    }
 }
 
 /// The page of every occurrence of `needle` (already lowercased) in the
@@ -3080,14 +3691,19 @@ fn theming_for(theme: &Theme) -> Option<Theming> {
     })
 }
 
+/// One set of highlight boxes drawn over a page, with their colour.
+struct HighlightLayer<'a> {
+    rects: &'a [[f32; 4]],
+    color: gpui::Hsla,
+}
+
 /// One rendered page scaled to the viewer's zoom.
 fn page_image_element(
     image: &Arc<RenderImage>,
     width: f32,
     height: f32,
     zoom: f32,
-    highlights: &[[f32; 4]],
-    highlight_color: gpui::Hsla,
+    layers: &[HighlightLayer<'_>],
 ) -> AnyElement {
     let mut page = div()
         .relative()
@@ -3097,16 +3713,18 @@ fn page_image_element(
         .overflow_hidden()
         .bg(gpui::white())
         .child(img(ImageSource::Render(image.clone())).size_full());
-    for [left, top, right, bottom] in highlights {
-        page = page.child(
-            div()
-                .absolute()
-                .left(px(left * zoom))
-                .top(px(top * zoom))
-                .w(px(((right - left) * zoom).max(1.0)))
-                .h(px(((bottom - top) * zoom).max(1.0)))
-                .bg(highlight_color),
-        );
+    for layer in layers {
+        for [left, top, right, bottom] in layer.rects {
+            page = page.child(
+                div()
+                    .absolute()
+                    .left(px(left * zoom))
+                    .top(px(top * zoom))
+                    .w(px(((right - left) * zoom).max(1.0)))
+                    .h(px(((bottom - top) * zoom).max(1.0)))
+                    .bg(layer.color),
+            );
+        }
     }
     page.into_any_element()
 }
@@ -3155,6 +3773,35 @@ fn resolve_path(path: &Path, vault_root: &Path) -> PathBuf {
         path.to_path_buf()
     } else {
         vault_root.join(path)
+    }
+}
+
+/// The current time in Unix milliseconds.
+fn unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
+        })
+}
+
+/// The viewer selection a stored annotation selection names.
+fn rich_selection(selection: PdfSelection) -> Selection {
+    Selection {
+        start_item: selection.start_item,
+        start_offset: selection.start_offset,
+        end_item: selection.end_item,
+        end_offset: selection.end_offset,
+    }
+}
+
+/// The stored form of a viewer selection.
+fn stored_selection(selection: Selection) -> PdfSelection {
+    PdfSelection {
+        start_item: selection.start_item,
+        start_offset: selection.start_offset,
+        end_item: selection.end_item,
+        end_offset: selection.end_offset,
     }
 }
 
@@ -4268,5 +4915,199 @@ mod tests {
             assert!(view.render_queue.in_flight().is_none());
             assert!(view.render_queue.queued().is_none());
         });
+    }
+
+    /// A temp vault with a copy of `pages.pdf` and vault files that write
+    /// through the memory backend to the temp root.
+    fn vault_pdf() -> (
+        tempfile::TempDir,
+        std::path::PathBuf,
+        crate::vault_files::VaultFiles,
+    ) {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let root = directory.path().to_path_buf();
+        let path = root.join("pages.pdf");
+        std::fs::copy(pages_fixture(), &path).expect("copy fixture");
+        let files = crate::vault_files::VaultFiles::new(
+            root,
+            std::sync::Arc::new(crate::session::test_support::MemoryBackend::default()),
+        );
+        (directory, path, files)
+    }
+
+    /// The selection of the word "page" in the fixture's first page.
+    fn page_word_selection(items: &[painit_rich::pdf::TextItem]) -> painit_rich::pdf::Selection {
+        use painit_rich::pdf::{TextPos, link_selection};
+        let (index, item) = items
+            .iter()
+            .enumerate()
+            .find(|(_, item)| item.text.contains("This is page one."))
+            .expect("page one item");
+        let chars: Vec<char> = item.text.chars().collect();
+        let start = chars
+            .windows(4)
+            .position(|window| window == ['p', 'a', 'g', 'e'])
+            .expect("word page");
+        link_selection(
+            items,
+            TextPos {
+                page: 0,
+                item: index,
+                offset: start,
+            },
+            TextPos {
+                page: 0,
+                item: index,
+                offset: start + 4,
+            },
+        )
+        .expect("selection")
+    }
+
+    #[gpui::test]
+    fn a_highlight_is_saved_beside_the_pdf_and_loaded_again(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let (_directory, path, files) = vault_pdf();
+        let root = path.parent().expect("vault root").to_path_buf();
+        let sidecar = painit_core::pdf_annotations::annotations_path(&path);
+        let view =
+            cx.new(|cx| PdfView::new(cx, path.clone(), root.clone()).with_files(files.clone()));
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            assert_eq!(view.items_page, Some(0));
+            let items = std::sync::Arc::clone(&view.items);
+            let selection = page_word_selection(&items);
+            view.selection = Some((0, selection));
+            view.highlight_rects = super::selection_rects_from_items(&items, selection);
+            assert_eq!(view.add_selection_annotation(cx), Some(1));
+            assert_eq!(view.annotations.annotations.len(), 1);
+            assert_eq!(view.annotations.annotations[0].text, "page");
+            assert!(view.selection.is_none());
+        });
+        cx.run_until_parked();
+        let saved = std::fs::read_to_string(&sidecar).expect("sidecar written");
+        let parsed = painit_core::PdfAnnotations::parse(&saved).expect("sidecar parses");
+        assert_eq!(parsed.annotations.len(), 1);
+        assert_eq!(parsed.annotations[0].page, 0);
+        assert_eq!(parsed.annotations[0].text, "page");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.annotation_rects.len(), 1);
+            assert!(!view.annotation_rects_for(0).is_empty());
+        });
+
+        // A second viewer reads the sidecar again.
+        let again = cx.new(|cx| PdfView::new(cx, path, root).with_files(files));
+        cx.run_until_parked();
+        again.read_with(cx, |view, _| {
+            assert_eq!(view.annotations.annotations.len(), 1);
+            assert_eq!(view.annotations.annotations[0].text, "page");
+            assert!(!view.annotation_rects_for(0).is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_damaged_sidecar_is_reported_and_starts_empty(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+
+        let (_directory, path, files) = vault_pdf();
+        let root = path.parent().expect("vault root").to_path_buf();
+        let sidecar = painit_core::pdf_annotations::annotations_path(&path);
+        std::fs::write(&sidecar, "{ not json").expect("write damaged sidecar");
+        let view = cx.new(|cx| PdfView::new(cx, path, root).with_files(files));
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| {
+            assert!(view.annotations.annotations.is_empty());
+            assert!(view.annotation_error.is_some());
+        });
+    }
+
+    #[gpui::test]
+    fn an_annotation_note_is_edited_inserted_and_deleted(cx: &mut gpui::TestAppContext) {
+        let (_directory, path, files) = vault_pdf();
+        let root = path.parent().expect("vault root").to_path_buf();
+        let sidecar = painit_core::pdf_annotations::annotations_path(&path);
+        let inserted: std::rc::Rc<RefCell<Vec<String>>> =
+            std::rc::Rc::new(RefCell::new(Vec::new()));
+        let sink = std::rc::Rc::clone(&inserted);
+        let inserter: std::rc::Rc<dyn Fn(String, &mut gpui::App)> =
+            std::rc::Rc::new(move |text, _| sink.borrow_mut().push(text));
+        let (view, visual) = cx.add_window_view(|_, cx| {
+            PdfView::new(cx, path.clone(), root.clone())
+                .with_files(files.clone())
+                .with_note_inserter(inserter)
+        });
+        visual.run_until_parked();
+        let id = visual.update(|_, cx| {
+            view.update(cx, |view, cx| {
+                let items = std::sync::Arc::clone(&view.items);
+                let selection = page_word_selection(&items);
+                view.selection = Some((0, selection));
+                view.add_selection_annotation(cx).expect("annotation")
+            })
+        });
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.start_note_edit(id, window, cx);
+                assert!(view.editing_note.is_some());
+            });
+        });
+        let input = view.read_with(visual, |view, _| {
+            view.editing_note
+                .as_ref()
+                .expect("note editor")
+                .input
+                .clone()
+        });
+        input.update(visual, |input, cx| input.set_content("what it means", cx));
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| view.commit_note_edit(window, cx));
+        });
+        let saved = std::fs::read_to_string(&sidecar).expect("sidecar written");
+        let parsed = painit_core::PdfAnnotations::parse(&saved).expect("sidecar parses");
+        assert_eq!(parsed.annotations[0].note, "what it means");
+
+        // Cancelling keeps the saved note.
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| {
+                view.start_note_edit(id, window, cx);
+            });
+        });
+        let input = view.read_with(visual, |view, _| {
+            view.editing_note
+                .as_ref()
+                .expect("note editor")
+                .input
+                .clone()
+        });
+        input.update(visual, |input, cx| input.set_content("discarded", cx));
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| view.cancel_note_edit(window, cx));
+        });
+        let saved = std::fs::read_to_string(&sidecar).expect("sidecar written");
+        let parsed = painit_core::PdfAnnotations::parse(&saved).expect("sidecar parses");
+        assert_eq!(parsed.annotations[0].note, "what it means");
+
+        visual.update(|_, cx| {
+            view.update(cx, |view, cx| view.insert_annotation_quote(id, cx));
+        });
+        let annotation = view.read_with(visual, |view, _| view.annotations.annotations[0].clone());
+        let selection = annotation.selection;
+        let link = format!(
+            "[[pages.pdf#page=1&selection={},{},{},{}|pages, page 1]]",
+            selection.start_item, selection.start_offset, selection.end_item, selection.end_offset
+        );
+        assert_eq!(
+            inserted.borrow().as_slice(),
+            [format!("> page\n\nwhat it means\n\n{link}")]
+        );
+
+        // Deleting removes the annotation from the sidecar.
+        visual.update(|window, cx| {
+            view.update(cx, |view, cx| view.delete_annotation(id, window, cx));
+        });
+        let saved = std::fs::read_to_string(&sidecar).expect("sidecar written");
+        let parsed = painit_core::PdfAnnotations::parse(&saved).expect("sidecar parses");
+        assert!(parsed.annotations.is_empty());
     }
 }

@@ -1269,6 +1269,13 @@ impl WorkspaceView {
             .as_ref()
             .and_then(|note| self.session.note_content(note).map(ToOwned::to_owned))
             .unwrap_or_default();
+        if let Some(note) = &next_note
+            && !is_graph_view_note(note)
+            && !is_update_notes_note(note)
+            && external_kind(std::path::Path::new(note.as_str())).is_none()
+        {
+            self.last_markdown_note = Some(note.clone());
+        }
         self.loaded_note = next_note.clone();
         self.loaded_tab = next_tab_id;
         self.editor_generation = self.editor_generation.wrapping_add(1);

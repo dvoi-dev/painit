@@ -36,6 +36,7 @@ password says **Invalid password** and clears the field for another try.
 | Spreads | The **1 page** / **2 pages** toolbar button cycles one page, two pages (odd), and two pages (even) |
 | Select text | Drag across the page; double-click selects a word |
 | Copy selection | `Ctrl+C`/`Cmd+C`, or right-click and choose **Copy** |
+| Annotations | The **Annotations** toolbar button lists highlights and notes |
 
 The find bar searches the document's text in the background, ignoring case,
 and shows the current match out of the total. Press `Enter` (or **›**) for the
@@ -58,8 +59,33 @@ Selecting text draws a translucent highlight over the chosen text items. Right
 clicking a selection opens a menu with **Copy**, **Copy as quote** (the text
 as a Markdown quote followed by a link to the selection), and **Copy link to
 selection** (`[[file.pdf#page=N&selection=a,b,c,d|file, page N]]`), the same
-subpath links accepted by the viewer. `Escape` closes the menu, and `Ctrl+C`
-or `Cmd+C` copies the selected text as plain text.
+subpath links accepted by the viewer. It also offers **Highlight**, **Add
+note**, and **Insert into note**. `Escape` closes the menu, and `Ctrl+C` or
+`Cmd+C` copies the selected text as plain text.
+
+## Annotations
+
+**Highlight** saves the selected text as a highlight on the page. **Add note**
+does the same and opens the note editor for it in the annotation sidebar. Each
+highlight is drawn over its text and listed in the **Annotations** sidebar
+with its page number and note.
+
+- Click a highlight's quoted text to jump to its page and mark it.
+- **Note** opens the editor under the highlight; **Save** stores the note and
+  **Cancel** discards the edit.
+- **Insert** inserts the quote, its note when there is one, and the selection
+  link into a note.
+- **×** deletes the highlight.
+
+Annotations are saved beside the PDF as `<name>.pdf.annotations.json`, so they
+sync with the vault and survive reopening the file. A sidecar that cannot be
+parsed is reported at the top of the sidebar and the PDF opens without
+annotations.
+
+**Insert into note** (on the selection menu) and **Insert** (in the sidebar)
+put the quote and its link into the active Markdown note at the cursor. When a
+PDF tab is active, they open the last Markdown note that was in the editor and
+append the quote after a blank line instead of replacing the PDF tab.
 
 ## Links to a page or selection
 

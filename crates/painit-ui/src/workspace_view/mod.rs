@@ -834,6 +834,9 @@ pub struct WorkspaceView {
         BTreeMap<PluginId, mpsc::UnboundedSender<plugin_actions::QueuedPluginEvent>>,
     loaded_note: Option<NoteId>,
     loaded_tab: Option<TabId>,
+    /// The last Markdown note the editor showed, for inserting a PDF quote
+    /// while an external file tab is active.
+    last_markdown_note: Option<NoteId>,
     editor_generation: u64,
     /// Undo history of notes not in the editor, with the draft revision each
     /// one was recorded on.
@@ -1468,6 +1471,7 @@ impl WorkspaceView {
             plugin_event_senders: BTreeMap::new(),
             loaded_note: None,
             loaded_tab: None,
+            last_markdown_note: None,
             editor_generation: 0,
             note_histories: HashMap::new(),
             preview_cache: HashMap::new(),
