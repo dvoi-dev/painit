@@ -400,6 +400,7 @@ impl Session {
     /// Applies a discovered plugin catalog and refreshes the active theme.
     pub fn apply_plugin_catalog(&mut self, catalog: PluginCatalog) {
         self.plugins = catalog;
+        self.snippets = super::snippets::collect(self.backend.as_ref(), &self.plugins);
         self.plugin_generation = self.plugin_generation.wrapping_add(1);
         self.refresh_theme();
     }

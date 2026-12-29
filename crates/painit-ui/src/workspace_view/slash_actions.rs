@@ -21,28 +21,56 @@ impl WorkspaceView {
             })
             .collect();
         if !query.trim().is_empty() {
+            let mut extra: Vec<(f64, SlashRow)> = Vec::new();
             let templates = self.slash_templates();
-            let mut template_rows: Vec<(f64, SlashRow)> = templates
-                .into_iter()
-                .filter_map(|(note, title)| {
-                    let label = format!("Template: {title}");
-                    let matched = painit_core::fuzzy_match(query, &label)?;
-                    Some((
+            for (note, title) in &templates {
+                let label = format!("Template: {title}");
+                if let Some(matched) = painit_core::fuzzy_match(query, &label) {
+                    extra.push((
                         matched.score,
                         SlashRow {
-                            action: SlashAction::Template(note),
+                            action: SlashAction::Template(note.clone()),
                             label,
                             detail: "Templates".to_owned(),
                             ranges: matched.ranges,
                         },
-                    ))
-                })
-                .collect();
-            if !template_rows.is_empty() {
+                    ));
+                }
+            }
+            if !templates.is_empty() {
                 rows.retain(|row| !matches!(row.action, SlashAction::Command(Command::Template)));
-                template_rows.sort_by(|left, right| right.0.total_cmp(&left.0));
-                let mut combined: Vec<SlashRow> =
-                    template_rows.into_iter().map(|(_, row)| row).collect();
+            }
+            for snippet in self.session.snippets() {
+                let label = snippet.trigger.clone();
+                let label_match = painit_core::fuzzy_match(query, &label);
+                let detail_match = snippet
+                    .description
+                    .as_deref()
+                    .and_then(|description| painit_core::fuzzy_match(query, description));
+                let (score, ranges) = match (label_match, detail_match) {
+                    (Some(label), Some(detail)) if detail.score > label.score => {
+                        (detail.score, Vec::new())
+                    }
+                    (Some(label), _) => (label.score, label.ranges),
+                    (None, Some(detail)) => (detail.score, Vec::new()),
+                    (None, None) => continue,
+                };
+                extra.push((
+                    score,
+                    SlashRow {
+                        action: SlashAction::Snippet(snippet.trigger.clone()),
+                        label,
+                        detail: snippet
+                            .description
+                            .clone()
+                            .unwrap_or_else(|| "Snippet".to_owned()),
+                        ranges,
+                    },
+                ));
+            }
+            if !extra.is_empty() {
+                extra.sort_by(|left, right| right.0.total_cmp(&left.0));
+                let mut combined: Vec<SlashRow> = extra.into_iter().map(|(_, row)| row).collect();
                 combined.extend(rows);
                 rows = combined;
             }
@@ -111,6 +139,35 @@ impl WorkspaceView {
                     Err(error) => return self.refuse_slash(error, cx),
                 }
             }
+            SlashAction::Snippet(trigger) => {
+                let Some(body) = self
+                    .session
+                    .snippets()
+                    .iter()
+                    .find(|snippet| snippet.trigger == trigger)
+                    .map(|snippet| snippet.body.clone())
+                else {
+                    self.status = "The snippet is no longer available".to_owned();
+                    self.slash_popover.clear();
+                    cx.notify();
+                    return;
+                };
+                let content = self.editor.read(cx).content().to_owned();
+                let caret = line_start.saturating_add(column);
+                match self.expand_snippet_text(&body) {
+                    Ok(text) => {
+                        let applied = slash::insert(&content, caret, &triggered, &text);
+                        self.editor.update(cx, |editor, cx| {
+                            editor.apply_edit_plan(applied.edits, applied.selection, cx);
+                        });
+                        self.slash_popover.clear();
+                        self.suggest_popover.clear();
+                        cx.notify();
+                        return;
+                    }
+                    Err(error) => return self.refuse_slash(error, cx),
+                }
+            }
             SlashAction::Command(Command::Template) => {
                 self.status = if self.slash_templates().is_empty() {
                     "No templates found in the templates folder".to_owned()
@@ -140,6 +197,89 @@ impl WorkspaceView {
         self.slash_popover.clear();
         self.suggest_popover.clear();
         cx.notify();
+    }
+
+    /// Expands a snippet body with the active note's title and the vault's
+    /// template date and time formats.
+    pub(super) fn expand_snippet_text(&self, body: &str) -> Result<String, String> {
+        let formats = self
+            .session
+            .vault_settings()
+            .map(crate::backend::VaultSettings::templates)
+            .unwrap_or_default();
+        let title = self
+            .session
+            .active_note()
+            .and_then(|active| self.session.note_title(active))
+            .unwrap_or_default()
+            .to_owned();
+        painit_core::snippet::expand(
+            body,
+            &painit_core::templates::Context {
+                at: stamp_from(&local_now()),
+                date_format: formats.date_format(),
+                time_format: formats.time_format(),
+                title: &title,
+            },
+        )
+        .map_err(|error| error.to_string())
+    }
+
+    /// Expands the snippet whose trigger ends at the caret, as `Tab` does.
+    ///
+    /// Returns `false` when no snippet applies so the editor keeps its normal
+    /// indentation behavior.
+    pub(super) fn expand_snippet_tab(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.session.snippets().is_empty() {
+            return false;
+        }
+        let in_table = {
+            let editor = self.editor.read(cx);
+            if !editor.selection_range().is_empty() {
+                return false;
+            }
+            painit_core::text::table::table_at(editor.content(), editor.cursor_offset()).is_some()
+        };
+        if in_table {
+            return false;
+        }
+        let Some((line, line_start, column)) = self.suggest_line(cx) else {
+            return false;
+        };
+        let Some(before) = line.get(..column) else {
+            return false;
+        };
+        let (body, range) = {
+            let snippets = self.session.snippets();
+            let Some(triggered) = painit_core::snippet::trigger(before, snippets) else {
+                return false;
+            };
+            let Some(snippet) = snippets.get(triggered.index) else {
+                return false;
+            };
+            (snippet.body.clone(), triggered.range)
+        };
+        let text = match self.expand_snippet_text(&body) {
+            Ok(text) => text,
+            Err(error) => {
+                self.status = error;
+                self.slash_popover.clear();
+                self.suggest_popover.clear();
+                cx.notify();
+                return true;
+            }
+        };
+        let start = line_start.saturating_add(range.start);
+        let end = line_start.saturating_add(range.end);
+        let caret = start.saturating_add(text.len());
+        self.editor.update(cx, |editor, cx| {
+            editor.replace_text_at(start..end, &text, cx);
+            editor.set_selection(caret, caret, cx);
+        });
+        self.slash_popover.clear();
+        self.suggest_popover.clear();
+        cx.notify();
+        true
     }
 
     /// Closes the slash menu with `reason` in the status bar.

@@ -850,6 +850,9 @@ impl WorkspaceView {
             return;
         }
         if self.suggest_popover.is_empty() {
+            if accept == SuggestAcceptKind::Inside && self.expand_snippet_tab(cx) {
+                return;
+            }
             // The Editor-scoped suggestion bindings shadow the text area's
             // InsertNewline and InsertTab bindings, so re-dispatch the action
             // the editor would have received and keep its smart list,

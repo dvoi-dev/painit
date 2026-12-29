@@ -97,7 +97,11 @@ the plugin host; no plugin code runs.
   whose command painit does not implement are ignored, and a user override in
   `hotkeys.json` still wins.
 - **Snippets (`kind = "snippets"`):** a TOML pack of Markdown snippet
-  `trigger` and `body` entries, with an optional `description`.
+  `trigger` and `body` entries, with an optional `description`. Once enabled,
+  typing a trigger and pressing `Tab` expands it, and the `/` slash menu lists
+  matching snippets by trigger or description. Bodies expand `{{date}}`,
+  `{{time}}`, and `{{title}}` like template notes; when two enabled packs
+  define the same trigger, the earlier plugin id wins.
 
 Any declarative plugin can declare `styles = ["styles.css"]` in `plugin.toml`.
 The CSS files are validated inside the plugin folder and applied to the theme
@@ -106,8 +110,7 @@ plugin id order.
 
 Declarative themes are applied when enabled. Keymap and snippet packs are
 validated and listed in **Settings → Community plugins** with their entries;
-keymap bindings are applied, while snippet packs are not yet applied to the
-editor.
+keymap bindings and snippet expansions are applied while the plugin is enabled.
 
 ## WebAssembly plugins
 

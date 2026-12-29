@@ -9,8 +9,10 @@ use painit_core::NotePath;
 use painit_core::text::Mode;
 
 use super::{EditorSyncMode, Overlay, WorkspaceView};
-use crate::backend::{UiBackend, VaultSettings};
-use crate::session::test_support::session_with;
+use crate::backend::{
+    PluginCatalog, PluginSnippet, PluginSummary, PluginTier, UiBackend, VaultSettings,
+};
+use crate::session::test_support::{MemoryBackend, session_with};
 use crate::text_area::{PASTE_DROPPED_STATUS, TextArea, TextAreaEvent, Toggle};
 
 const NOTE: &str = "alpha.md";
@@ -19,7 +21,7 @@ const TABLE: &str = "| A | B |\n|---|---|\n| x | y |\n\ntail";
 struct Opened<'a> {
     view: Entity<WorkspaceView>,
     editor: Entity<TextArea>,
-    backend: Arc<dyn UiBackend>,
+    backend: Arc<MemoryBackend>,
     visual: &'a mut VisualTestContext,
 }
 
@@ -29,8 +31,7 @@ fn open<'a>(cx: &'a mut TestAppContext, content: &str) -> Opened<'a> {
     cx.update(|cx| crate::bind_vault_hotkeys(cx, Some(session.commands())));
     let note = painit_core::NoteId::new(NOTE).expect("note id");
     let _tab = session.open_note(note).expect("open note");
-    let backend: Arc<dyn UiBackend> = memory;
-    let shared = Arc::clone(&backend);
+    let shared: Arc<dyn UiBackend> = memory.clone();
     let (view, visual) = cx.add_window_view(|_window, cx| {
         let mut view = WorkspaceView::new(cx, shared);
         view.session = session;
@@ -52,7 +53,7 @@ fn open<'a>(cx: &'a mut TestAppContext, content: &str) -> Opened<'a> {
     Opened {
         view,
         editor,
-        backend,
+        backend: memory,
         visual,
     }
 }
@@ -110,6 +111,35 @@ impl Opened<'_> {
             .expect("read note")
             .as_str()
             .to_owned()
+    }
+
+    fn set_snippets(&mut self, snippets: Vec<PluginSnippet>) {
+        let id = "com.example.snippets";
+        self.backend.set_plugin_snippets(id, snippets);
+        let plugin = PluginSummary {
+            id: painit_core::PluginId::new(id).expect("plugin id"),
+            name: "Snippets".to_owned(),
+            version: "1.0.0".to_owned(),
+            tier: PluginTier::Declarative,
+            kind: Some("snippets".to_owned()),
+            description: None,
+            capabilities: painit_core::CapabilitySet::default(),
+            enabled: true,
+            needs_permission: false,
+            commands: Vec::new(),
+            details: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+        let view = self.view.clone();
+        self.visual.update(|_window, cx| {
+            view.update(cx, |view, _| {
+                view.session.apply_plugin_catalog(PluginCatalog {
+                    plugins: vec![plugin],
+                    diagnostics: Vec::new(),
+                });
+            });
+        });
+        self.visual.run_until_parked();
     }
 }
 
@@ -339,4 +369,76 @@ fn a_dropped_paste_is_reported_in_the_status_line(cx: &mut TestAppContext) {
     note.view.read_with(&*note.visual, |view, _| {
         assert_eq!(view.status, PASTE_DROPPED_STATUS);
     });
+}
+
+#[gpui::test]
+fn tab_expands_a_snippet_trigger(cx: &mut TestAppContext) {
+    let mut note = open(cx, "");
+    note.set_snippets(vec![
+        PluginSnippet {
+            trigger: ";todo".to_owned(),
+            body: "- [ ] ".to_owned(),
+            description: Some("Open task".to_owned()),
+        },
+        PluginSnippet {
+            trigger: ";title".to_owned(),
+            body: "## {{title}}".to_owned(),
+            description: None,
+        },
+        PluginSnippet {
+            trigger: "todo".to_owned(),
+            body: "PLAIN".to_owned(),
+            description: None,
+        },
+    ]);
+    note.view.read_with(&*note.visual, |view, _| {
+        assert_eq!(view.session.snippets().len(), 3, "snippet pack is loaded");
+    });
+    note.typed(";todo");
+    note.keys("tab");
+    assert_eq!(note.content(), "- [ ] ");
+
+    note.update(|editor, cx| {
+        editor.set_content("", cx);
+        editor.set_selection(0, 0, cx);
+    });
+    note.typed(";title");
+    note.keys("tab");
+    assert_eq!(note.content(), "## alpha");
+
+    note.update(|editor, cx| {
+        editor.set_content("mytodo", cx);
+        editor.set_selection(6, 6, cx);
+    });
+    note.keys("tab");
+    assert_eq!(
+        note.content(),
+        "mytodo    ",
+        "a word trigger does not fire inside another word; Tab inserts the indent instead"
+    );
+}
+
+#[gpui::test]
+fn slash_menu_inserts_a_snippet(cx: &mut TestAppContext) {
+    let mut note = open(cx, "");
+    note.set_snippets(vec![PluginSnippet {
+        trigger: ";todo".to_owned(),
+        body: "- [ ] ".to_owned(),
+        description: Some("Open task".to_owned()),
+    }]);
+    note.typed("/todo");
+    note.keys("tab");
+    assert_eq!(note.content(), "- [ ] ");
+
+    note.update(|editor, cx| {
+        editor.set_content("", cx);
+        editor.set_selection(0, 0, cx);
+    });
+    note.typed("/open");
+    note.keys("enter");
+    assert_eq!(
+        note.content(),
+        "- [ ] ",
+        "the slash menu matches a snippet description too"
+    );
 }

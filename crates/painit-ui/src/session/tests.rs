@@ -2197,6 +2197,85 @@ fn opening_a_vault_names_plugins_that_wait_for_permission() {
 }
 
 #[test]
+fn enabled_snippet_packs_are_collected_in_plugin_order() {
+    use crate::backend::{PluginCatalog, PluginSnippet, PluginSummary, PluginTier};
+
+    let (backend, mut session) =
+        super::test_support::session_with(&[("a.md", "a\n")], VaultSettings::default());
+    let first = PluginId::new("com.example.a").unwrap();
+    let second = PluginId::new("com.example.b").unwrap();
+    backend.set_plugin_snippets(
+        first.as_str(),
+        vec![
+            PluginSnippet {
+                trigger: ";todo".to_owned(),
+                body: "- [ ] ".to_owned(),
+                description: Some("Task".to_owned()),
+            },
+            PluginSnippet {
+                trigger: ";a".to_owned(),
+                body: "A".to_owned(),
+                description: None,
+            },
+        ],
+    );
+    backend.set_plugin_snippets(
+        second.as_str(),
+        vec![
+            PluginSnippet {
+                trigger: ";todo".to_owned(),
+                body: "- [x] ".to_owned(),
+                description: None,
+            },
+            PluginSnippet {
+                trigger: ";b".to_owned(),
+                body: "B".to_owned(),
+                description: None,
+            },
+        ],
+    );
+    let plugin = |id: PluginId, enabled: bool| PluginSummary {
+        id,
+        name: "Pack".to_owned(),
+        version: "1.0.0".to_owned(),
+        tier: PluginTier::Declarative,
+        kind: Some("snippets".to_owned()),
+        description: None,
+        capabilities: painit_core::CapabilitySet::default(),
+        enabled,
+        needs_permission: false,
+        commands: Vec::new(),
+        details: Vec::new(),
+        diagnostics: Vec::new(),
+    };
+    session.apply_plugin_catalog(PluginCatalog {
+        plugins: vec![plugin(second.clone(), true), plugin(first.clone(), false)],
+        diagnostics: Vec::new(),
+    });
+    assert_eq!(session.snippets().len(), 2);
+    assert_eq!(
+        session.snippets()[0].body,
+        "- [x] ",
+        "only the enabled pack counts"
+    );
+
+    session.apply_plugin_catalog(PluginCatalog {
+        plugins: vec![plugin(second, true), plugin(first, true)],
+        diagnostics: Vec::new(),
+    });
+    let snippets = session.snippets();
+    assert_eq!(snippets.len(), 3);
+    assert_eq!(snippets[0].trigger, ";todo");
+    assert_eq!(
+        snippets[0].body, "- [ ] ",
+        "the earlier plugin id keeps a repeated trigger"
+    );
+    assert_eq!(snippets[0].description.as_deref(), Some("Task"));
+    assert_eq!(snippets[1].trigger, ";a");
+    assert_eq!(snippets[2].trigger, ";b");
+}
+
+#[test]
 fn enabled_keymap_plugins_bind_their_commands_in_the_registry() {
     use crate::backend::{PluginCatalog, PluginKeyBinding, PluginSummary, PluginTier};
 

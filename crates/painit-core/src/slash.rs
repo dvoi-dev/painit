@@ -273,23 +273,8 @@ pub fn apply(
     command: Command,
     payload: &str,
 ) -> Applied {
-    let caret = caret.min(text.len());
-    let line_start = text
-        .get(..caret)
-        .and_then(|before| before.rfind('\n'))
-        .map_or(0, |index| index.saturating_add(1));
-    let start = line_start
-        .saturating_add(triggered.range.start)
-        .min(text.len());
-    let end = line_start
-        .saturating_add(triggered.range.end)
-        .min(text.len())
-        .max(start);
-    let mut removed = String::with_capacity(text.len().saturating_sub(end.saturating_sub(start)));
-    removed.push_str(text.get(..start).unwrap_or_default());
-    removed.push_str(text.get(end..).unwrap_or_default());
+    let (removed, caret_removed) = remove_trigger(text, caret, triggered);
     let line_starts = line_starts(&removed);
-    let caret_removed = start.min(removed.len());
     let (plan_edits, selection) = match command {
         Command::CurrentDate | Command::CurrentTime | Command::Template => (
             vec![(caret_removed..caret_removed, payload.to_owned())],
@@ -324,6 +309,44 @@ pub fn apply(
         .into_iter()
         .collect();
     Applied { edits, selection }
+}
+
+/// Builds the edits that replace `triggered` with `payload` verbatim.
+///
+/// The slash menu uses this to insert a declarative snippet body. The returned
+/// selection is the caret after the inserted text, and the edits can be handed
+/// to [`TextBuffer::edit_many`] as one undo step.
+#[must_use]
+pub fn insert(text: &str, caret: usize, triggered: &Triggered<'_>, payload: &str) -> Applied {
+    let (removed, caret_removed) = remove_trigger(text, caret, triggered);
+    let plan_edits = vec![(caret_removed..caret_removed, payload.to_owned())];
+    let selection =
+        caret_removed.saturating_add(payload.len())..caret_removed.saturating_add(payload.len());
+    let edits = replacement_edit(text, &apply_plan(&removed, plan_edits))
+        .into_iter()
+        .collect();
+    Applied { edits, selection }
+}
+
+/// Returns `text` without the triggered slash query and the caret offset in it.
+fn remove_trigger(text: &str, caret: usize, triggered: &Triggered<'_>) -> (String, usize) {
+    let caret = caret.min(text.len());
+    let line_start = text
+        .get(..caret)
+        .and_then(|before| before.rfind('\n'))
+        .map_or(0, |index| index.saturating_add(1));
+    let start = line_start
+        .saturating_add(triggered.range.start)
+        .min(text.len());
+    let end = line_start
+        .saturating_add(triggered.range.end)
+        .min(text.len())
+        .max(start);
+    let mut removed = String::with_capacity(text.len().saturating_sub(end.saturating_sub(start)));
+    removed.push_str(text.get(..start).unwrap_or_default());
+    removed.push_str(text.get(end..).unwrap_or_default());
+    let caret_removed = start.min(removed.len());
+    (removed, caret_removed)
 }
 
 /// The text `plan` leaves behind. `plan` is in `text` coordinates and its
@@ -597,6 +620,23 @@ mod tests {
         let (text, selection) = run(source, cursor, Command::CurrentDate, "2026-12-17");
         assert_eq!(text, "first line\n2026-12-17\nlast line");
         assert_eq!(selection, 21..21);
+    }
+
+    #[test]
+    fn inserting_a_payload_replaces_only_the_slash_query() {
+        let source = "before /snip after";
+        let caret = source.find("/snip").unwrap_or(0).saturating_add(5);
+        let triggered = trigger("before /snip", 12).expect("triggers");
+        let applied = super::insert(source, caret, &triggered, "- [ ] ");
+        let mut buffer = TextBuffer::new();
+        buffer.load(source);
+        buffer.edit_many(
+            applied.edits,
+            applied.selection.end,
+            Some(applied.selection.start),
+        );
+        assert_eq!(buffer.text(), "before - [ ]  after");
+        assert_eq!(buffer.selection(), 13..13);
     }
 
     #[test]

@@ -26,6 +26,8 @@ pub enum SlashAction {
     Command(Command),
     /// Insert the content of a template note.
     Template(NoteId),
+    /// Expand a declarative snippet pack entry, carrying its trigger.
+    Snippet(String),
 }
 
 /// One row of the slash menu.

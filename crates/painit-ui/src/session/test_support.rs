@@ -22,8 +22,8 @@ use painit_core::{
 use crate::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus, AudioRecording, BackendError,
     ChangeFeed, DownloadedFile, NativeClipboard, PluginCatalog, PluginInstall, PluginKeyBinding,
-    PluginToggle, RecordingOwner, RecoverySnapshot, ThemeDefinition, UiBackend, UpdateNotes,
-    VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme, VaultWindowState,
+    PluginSnippet, PluginToggle, RecordingOwner, RecoverySnapshot, ThemeDefinition, UiBackend,
+    UpdateNotes, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme, VaultWindowState,
 };
 use crate::session::{Session, VaultSnapshot};
 
@@ -64,6 +64,7 @@ pub(crate) struct MemoryBackend {
     /// How many of the next attachment writes fail.
     pub(crate) failing_attachments: std::sync::atomic::AtomicUsize,
     pub(super) plugin_keymaps: Mutex<BTreeMap<String, Vec<PluginKeyBinding>>>,
+    pub(super) plugin_snippets: Mutex<BTreeMap<String, Vec<PluginSnippet>>>,
     pub(super) plugin_install: Mutex<Option<PluginInstall>>,
     pub(super) markdown_transform: Mutex<Option<String>>,
     pub(super) code_block_transform: Mutex<Option<String>>,
@@ -306,6 +307,13 @@ impl MemoryBackend {
             .lock()
             .unwrap()
             .insert(id.to_owned(), bindings);
+    }
+
+    pub(crate) fn set_plugin_snippets(&self, id: &str, snippets: Vec<PluginSnippet>) {
+        self.plugin_snippets
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), snippets);
     }
 
     pub(crate) fn set_markdown_transform(&self, output: Option<&str>) {
@@ -1062,6 +1070,16 @@ impl UiBackend for MemoryBackend {
     fn keymap_for(&self, id: &PluginId) -> Result<Vec<PluginKeyBinding>, BackendError> {
         Ok(self
             .plugin_keymaps
+            .lock()
+            .unwrap()
+            .get(id.as_str())
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    fn snippets_for(&self, id: &PluginId) -> Result<Vec<PluginSnippet>, BackendError> {
+        Ok(self
+            .plugin_snippets
             .lock()
             .unwrap()
             .get(id.as_str())

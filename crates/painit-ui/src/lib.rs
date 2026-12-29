@@ -358,6 +358,7 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-pageup", SelectPageUp, None),
         KeyBinding::new("shift-pagedown", SelectPageDown, None),
         KeyBinding::new("enter", InsertNewline, None),
+        KeyBinding::new("tab", InsertTab, None),
         KeyBinding::new("escape", CancelValueEdit, Some("GraphValue")),
         KeyBinding::new("ctrl-z", Undo, None),
         KeyBinding::new("cmd-z", Undo, None),
@@ -370,7 +371,6 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-enter", SuggestTyped, Some("Editor")),
         KeyBinding::new("up", SuggestUp, Some("Editor")),
         KeyBinding::new("down", SuggestDown, Some("Editor")),
-        KeyBinding::new("tab", InsertTab, None),
         // Workspace and command shortcuts come from the vault CommandRegistry.
         // Secondary workspace window shortcuts.
         KeyBinding::new("ctrl-t", QuickSwitch, Some("WorkspaceWindow")),

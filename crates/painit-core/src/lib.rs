@@ -32,6 +32,7 @@ pub mod refactor;
 pub mod search;
 pub mod settings;
 pub mod slash;
+pub mod snippet;
 pub mod spellcheck;
 pub mod suggest;
 pub mod templates;

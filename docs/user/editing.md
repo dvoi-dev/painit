@@ -157,6 +157,14 @@ and inserts the chosen one with its `{{date}}`, `{{time}}`, and `{{title}}`
 placeholders expanded. **Templates: Insert current date** and **Templates:
 Insert current time** are also available in the command palette.
 
+Enabled declarative snippet packs add their entries to the menu too: type part
+of a snippet's trigger or description, then accept the row to replace the
+`/query` with the expanded body. Snippets also expand directly: type the
+trigger and press `Tab`. Their bodies use the same `{{date}}`, `{{time}}`, and
+`{{title}}` placeholders. A trigger that starts with a word character must
+start a word, so `todo` expands after a space or at the line start but not
+inside `mytodo`; `Tab` with no matching trigger still indents.
+
 **Settings → Templates** edits the same file: the template folder location,
 the date format used for `{{date}}`, and the time format used for `{{time}}`.
 Each saved field is written to `.painit/templates.json`, and empty fields fall

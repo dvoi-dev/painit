@@ -32,7 +32,7 @@ These text-editing keys are fixed.
 | `Ctrl+Home`, `Ctrl+End` | Start or end of the note; add `Shift` to select to it; on macOS `Cmd+Up`/`Cmd+Down` and `Shift+Cmd+Up`/`Shift+Cmd+Down` also |
 | `PageUp`, `PageDown`, `Shift+PageUp`, `Shift+PageDown` | Move or select one screen up or down |
 | `Enter` | New line, continuing a list or quote |
-| `Tab`, `Shift+Tab` | Indent or outdent |
+| `Tab`, `Shift+Tab` | Indent or outdent; `Tab` also expands a snippet trigger at the caret |
 | `Esc` | Close an overlay, or leave Vim insert mode |
 
 Physical `Ctrl` works on every platform. On macOS, `Option` is the word

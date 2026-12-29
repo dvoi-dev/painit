@@ -6,10 +6,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - Manual check of IME, HiDPI, and clean shutdown on Wayland and X11
 
-## Editor
-
-- Apply declarative snippet packs in the editor from a Tab trigger or the slash menu
-
 ## Plugin Development
 
 - `painit plugin new` scaffold, hot reload during development, and installing plugins from a ZIP or URL

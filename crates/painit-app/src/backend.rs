@@ -31,8 +31,8 @@ use painit_plugin_host::{
 use painit_ui::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus as UiAudioPlaybackStatus,
     AudioRecording, BackendError, ChangeFeed, DownloadedFile, ObsidianPluginManifest,
-    PluginCatalog, PluginCommand, PluginInstall, PluginKeyBinding, PluginSummary, PluginTier,
-    PluginToggle, RecordingOwner, RecoverySnapshot, ThemeDefinition, UiBackend,
+    PluginCatalog, PluginCommand, PluginInstall, PluginKeyBinding, PluginSnippet, PluginSummary,
+    PluginTier, PluginToggle, RecordingOwner, RecoverySnapshot, ThemeDefinition, UiBackend,
     UpdateNotes as UiUpdateNotes, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
 };
 
@@ -1638,6 +1638,32 @@ impl UiBackend for DesktopBackend {
         }
     }
 
+    fn snippets_for(&self, id: &PluginId) -> Result<Vec<PluginSnippet>, BackendError> {
+        let runtime = self.runtime();
+        let extension = runtime
+            .declarative
+            .get(id)
+            .ok_or_else(|| BackendError::Plugin {
+                plugin: id.clone(),
+                message: format!("plugin `{id}` is not a declarative extension"),
+            })?;
+        match extension {
+            DeclarativeExtension::Snippets(pack) => Ok(pack
+                .snippets
+                .iter()
+                .map(|snippet| PluginSnippet {
+                    trigger: snippet.trigger.clone(),
+                    body: snippet.body.clone(),
+                    description: snippet.description.clone(),
+                })
+                .collect()),
+            _ => Err(BackendError::Plugin {
+                plugin: id.clone(),
+                message: format!("plugin `{id}` is not a snippet pack"),
+            }),
+        }
+    }
+
     fn transform_markdown(&self, source: &str) -> Result<String, BackendError> {
         let handles: Vec<(PluginId, Arc<Mutex<WasmPlugin>>)> = {
             let runtime = self.runtime();
@@ -2737,6 +2763,36 @@ mod tests {
         assert_eq!(
             bindings.get(1).map(|binding| binding.keys.clone()),
             Some(vec!["<C-t>".to_owned(), "<C-n>".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_snippet_plugin_returns_its_pack() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        painit_platform::VaultLayout::create(&root).expect("create vault");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/snippets");
+        let directory = root.join(".painit/plugins/snippets");
+        fs::create_dir_all(&directory).expect("plugin directory");
+        for name in ["plugin.toml", "snippets.toml"] {
+            fs::copy(fixture.join(name), directory.join(name)).expect("copy fixture");
+        }
+        fs::write(
+            root.join(".painit/community-plugins.json"),
+            r#"["com.example.snippets"]"#,
+        )
+        .expect("enable in the vault");
+        let backend = plugin_backend(workspace.path());
+        backend.discover_plugins(Some(&root), &backend.plugin_roots(Some(&root)));
+        let id = PluginId::new("com.example.snippets").expect("plugin id");
+        let snippets = backend.snippets_for(&id).expect("snippet pack");
+        assert_eq!(snippets.len(), 2);
+        assert_eq!(snippets.first().map(|s| s.trigger.as_str()), Some(";todo"));
+        assert_eq!(snippets.first().map(|s| s.body.as_str()), Some("- [ ] "));
+        assert_eq!(
+            snippets.get(1).map(|s| s.description.as_deref()),
+            Some(Some("Insert the current date"))
         );
     }
 

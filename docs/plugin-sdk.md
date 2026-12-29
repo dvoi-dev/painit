@@ -62,7 +62,10 @@ description = "Insert an open task"
 | --- | --- | --- |
 | `theme` | TOML with `name` and a `[colors]` map of color tokens | Applied when enabled and no CSS theme is selected |
 | `keymap` | JSON with a `bindings` list of `command` and `keys` chords | Applied to the command registry when enabled; user `hotkeys.json` overrides win |
-| `snippets` | TOML with a `[[snippets]]` array of `trigger`, `body`, and optional `description` | Listed in Settings; not yet inserted by the editor |
+| `snippets` | TOML with a `[[snippets]]` array of `trigger`, `body`, and optional `description` | Expanded from a `Tab` trigger or the `/` slash menu when enabled |
+
+Snippet bodies expand `{{date}}`, `{{time}}`, and `{{title}}` like template
+notes, using the formats from `templates.json` and the active note's title.
 
 Keymaps require the `keymap:override` capability. Their command ids are the
 bindable core ids such as `editor:save`, `workspace:new-tab`, and

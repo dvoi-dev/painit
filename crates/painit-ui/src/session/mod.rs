@@ -47,6 +47,7 @@ mod queries;
 mod recovery;
 mod replace;
 mod settings;
+mod snippets;
 mod tabs;
 
 #[cfg(test)]
@@ -374,6 +375,7 @@ pub struct Session {
     ready_feed: Option<(PathBuf, Arc<dyn ChangeFeed>)>,
     workspace: Workspace,
     plugins: PluginCatalog,
+    snippets: Vec<painit_core::snippet::Snippet>,
     obsidian_plugins: Vec<ObsidianPluginManifest>,
     commands: CommandRegistry,
     exclude_rules: painit_core::settings::ExcludeRules,
@@ -402,6 +404,7 @@ impl Session {
     pub fn new(backend: Arc<dyn UiBackend>) -> Self {
         let roots = backend.plugin_roots(None);
         let plugins = backend.discover_plugins(None, &roots);
+        let snippets = snippets::collect(backend.as_ref(), &plugins);
         let theme = plugins
             .active_theme()
             .and_then(|plugin| backend.theme_for(&plugin.id).ok())
@@ -411,6 +414,7 @@ impl Session {
             vault: None,
             workspace: Workspace::new(),
             plugins,
+            snippets,
             obsidian_plugins: Vec::new(),
             commands: CommandRegistry::with_known_ids(),
             exclude_rules: painit_core::settings::ExcludeRules::default(),
@@ -472,6 +476,13 @@ impl Session {
     #[must_use]
     pub const fn plugin_generation(&self) -> u64 {
         self.plugin_generation
+    }
+
+    /// Returns the snippets of enabled declarative snippet packs in plugin id
+    /// order.
+    #[must_use]
+    pub fn snippets(&self) -> &[painit_core::snippet::Snippet] {
+        &self.snippets
     }
 
     /// Returns the active vault index.
