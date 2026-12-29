@@ -48,6 +48,10 @@ const MAX_NESTING: usize = 4;
 /// `Prism.highlight` without the stringify: `code` tokenized as the
 /// language `name` resolves to, with that language's hooks run. `None`
 /// when no grammar is ported for the name.
+#[allow(
+    clippy::redundant_pub_crate,
+    reason = "the crate root calls this helper from its sibling module; pub would be unreachable"
+)]
 pub(super) fn tokenize_language(code: &str, name: &str) -> Option<Vec<Node>> {
     tokenize_nested(code, name, 0)
 }
