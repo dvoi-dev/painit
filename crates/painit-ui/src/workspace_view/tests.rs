@@ -948,73 +948,63 @@ fn collect_preview_notes_skips_focused_source_pane_and_includes_preview_and_unfo
 
 #[test]
 fn registered_command_ids_map_to_workspace_commands() {
-    assert!(core_command_for("editor:save-file").is_some());
-    assert!(core_command_for("backlink:open").is_some());
-    assert!(core_command_for("outline:open").is_some());
-    assert!(core_command_for("tag-pane:open").is_some());
-    assert!(core_command_for("bookmarks:open").is_some());
-    assert_eq!(
-        core_command_for("bookmarks:bookmark-current-search"),
-        Some(CoreCommand::BookmarkSearch)
-    );
-    assert_eq!(core_command_for("graph:open"), Some(CoreCommand::OpenGraph));
-    assert_eq!(
-        core_command_for("footnotes:open"),
-        Some(CoreCommand::ShowFootnotes)
-    );
-    assert_eq!(
-        core_command_for("insert-current-date"),
-        Some(CoreCommand::InsertCurrentDate)
-    );
-    assert_eq!(
-        core_command_for("insert-current-time"),
-        Some(CoreCommand::InsertCurrentTime)
-    );
-    assert_eq!(
-        core_command_for("global-search:open"),
-        Some(CoreCommand::SearchVault)
-    );
-    assert_eq!(
-        core_command_for("global-search:open-replace"),
-        Some(CoreCommand::VaultReplace)
-    );
-    assert_eq!(
-        core_command_for("editor:format-note"),
-        Some(CoreCommand::FormatNote)
-    );
-    assert_eq!(
-        core_command_for("editor:toggle-format-on-save"),
-        Some(CoreCommand::ToggleFormatOnSave)
-    );
-    assert_eq!(
-        core_command_for("painit:vault-diagnostics"),
-        Some(CoreCommand::VaultDiagnostics)
-    );
-    assert_eq!(
-        core_command_for("painit:encrypt-note"),
-        Some(CoreCommand::EncryptCurrentNote)
-    );
-    assert_eq!(
-        core_command_for("painit:encrypt-folder"),
-        Some(CoreCommand::EncryptFolder)
-    );
-    assert_eq!(
-        core_command_for("painit:show-encrypted"),
-        Some(CoreCommand::ShowEncryptedFiles)
-    );
-    assert_eq!(
-        core_command_for("workspace:open-in-new-window"),
-        Some(CoreCommand::PopoutActive)
-    );
-    assert_eq!(
-        core_command_for("workspace:new-window"),
-        Some(CoreCommand::NewWindow)
-    );
-    assert_eq!(
-        core_command_for("workspace:move-to-new-window"),
-        Some(CoreCommand::MoveToNewWindow)
-    );
+    for id in [
+        "editor:save-file",
+        "backlink:open",
+        "outline:open",
+        "tag-pane:open",
+        "bookmarks:open",
+    ] {
+        assert!(core_command_for(id).is_some(), "{id}");
+    }
+    let mapped = [
+        (
+            "bookmarks:bookmark-current-search",
+            CoreCommand::BookmarkSearch,
+        ),
+        ("graph:open", CoreCommand::OpenGraph),
+        ("footnotes:open", CoreCommand::ShowFootnotes),
+        ("insert-current-date", CoreCommand::InsertCurrentDate),
+        ("insert-current-time", CoreCommand::InsertCurrentTime),
+        ("global-search:open", CoreCommand::SearchVault),
+        ("global-search:open-replace", CoreCommand::VaultReplace),
+        ("editor:format-note", CoreCommand::FormatNote),
+        (
+            "editor:toggle-format-on-save",
+            CoreCommand::ToggleFormatOnSave,
+        ),
+        ("painit:vault-diagnostics", CoreCommand::VaultDiagnostics),
+        ("painit:encrypt-note", CoreCommand::EncryptCurrentNote),
+        ("painit:encrypt-folder", CoreCommand::EncryptFolder),
+        ("painit:show-encrypted", CoreCommand::ShowEncryptedFiles),
+        ("workspace:open-in-new-window", CoreCommand::PopoutActive),
+        ("workspace:new-window", CoreCommand::NewWindow),
+        ("workspace:move-to-new-window", CoreCommand::MoveToNewWindow),
+    ];
+    for (id, command) in mapped {
+        assert_eq!(core_command_for(id), Some(command), "{id}");
+    }
     assert!(core_command_for("unimplemented:command").is_none());
+}
+
+#[test]
+fn vault_refactoring_commands_map_to_workspace_commands() {
+    assert_eq!(
+        core_command_for("painit:rename-tag"),
+        Some(CoreCommand::RenameTag)
+    );
+    assert_eq!(
+        core_command_for("painit:rename-property"),
+        Some(CoreCommand::RenameProperty)
+    );
+    assert_eq!(
+        core_command_for("painit:regex-replace"),
+        Some(CoreCommand::RegexReplace)
+    );
+    assert_eq!(
+        core_command_for("editor:rename-heading"),
+        Some(CoreCommand::RenameHeading)
+    );
 }
 
 #[test]

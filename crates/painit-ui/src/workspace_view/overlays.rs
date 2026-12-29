@@ -215,6 +215,7 @@ impl WorkspaceView {
             Overlay::ConfirmDelete(note) => self.render_confirm_delete(&note, cx),
             Overlay::ConfirmDeleteFolder(folder) => self.render_confirm_delete_folder(&folder, cx),
             Overlay::ConfirmReplaceAll(request) => self.render_confirm_replace_all(request, cx),
+            Overlay::Refactor(prompt) => self.render_refactor_prompt(&prompt, cx),
             Overlay::ConfirmLinkEdit(edit) => self.render_confirm_link_edit(edit, cx),
             Overlay::Recovery => self.render_recovery(cx),
             Overlay::ConfirmClearHistory => self.render_confirm_clear_history(cx),

@@ -6,15 +6,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - Manual check of IME, HiDPI, and clean shutdown on Wayland and X11
 
-## Vault-Wide Refactoring
-
-These share one preview, conflict, and undo pipeline.
-
-- Rename or merge tags across the vault
-- Rename or merge frontmatter properties across the vault
-- Rename a heading and update `[[Note#Heading]]` links (wires `editor:rename-heading`)
-- Regex replace in the vault with capture groups and a diff preview
-
 ## Daily Notes
 
 - Calendar pane with a month grid, markers for existing daily notes, and click to open or create a note
@@ -60,7 +51,7 @@ These share one preview, conflict, and undo pipeline.
 ## Suggested Order & Dependencies
 
 1. **Linux Release & Stability:** Wayland/X11 manual check (owner).
-2. **Non-UI features:** command catalog gaps that add no surface, vault-wide refactoring, snippet packs, plugin development, and backup and export.
+2. **Non-UI features:** command catalog gaps that add no surface, snippet packs, plugin development, and backup and export.
 3. **Accessibility:** keyboard focus and screen reader support, before new UI surfaces land.
 4. **UI features:** tab switcher and debug info, daily-note calendar, PDF annotations, and the Bases chart view.
 5. **Localized interface:** German first, once the strings of the features above exist.

@@ -59,6 +59,7 @@ pub(super) enum Overlay {
     ConfirmDelete(NoteId),
     ConfirmDeleteFolder(String),
     ConfirmReplaceAll(ReplaceAllRequest),
+    Refactor(RefactorPrompt),
     /// A link from outside the app wants to change an existing note.
     ConfirmLinkEdit(crate::startup::LinkEdit),
     Recovery,
@@ -80,9 +81,41 @@ pub(super) enum Overlay {
 /// A vault-wide replacement waiting for the user's agreement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct ReplaceAllRequest {
-    pub(super) needle: String,
-    pub(super) replacement: String,
-    pub(super) scope: crate::session::VaultReplaceScope,
+    pub(super) rule: painit_core::RefactorRule,
+    pub(super) preview: crate::session::VaultEditPreview,
+}
+
+/// A vault-wide refactoring collecting its rule or waiting for agreement.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RefactorPrompt {
+    /// The rule's two text fields are being filled in.
+    Input(RefactorInputKind),
+    /// The counted changes and their diffs are shown before writing.
+    Confirm {
+        rule: painit_core::RefactorRule,
+        preview: crate::session::VaultEditPreview,
+    },
+}
+
+/// Which vault-wide refactoring the input dialog collects.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum RefactorInputKind {
+    /// Rename or merge a tag.
+    Tag,
+    /// Rename or merge a frontmatter property.
+    Property,
+    /// Regex replace with capture groups.
+    Regex,
+    /// Rename the heading `from` of `note`.
+    Heading { note: NoteId, from: String },
+}
+
+impl RefactorInputKind {
+    /// Whether the dialog shows a second text field.
+    #[must_use]
+    pub(super) const fn needs_second_field(&self) -> bool {
+        !matches!(self, Self::Heading { .. })
+    }
 }
 
 /// Cascading submenu opened from a file or folder context menu.
@@ -186,6 +219,7 @@ pub(super) enum FocusTarget {
     InlineRename,
     Search,
     VaultReplace,
+    DialogSecond,
     Find,
     Replace,
     Settings,

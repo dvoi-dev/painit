@@ -47,6 +47,7 @@ impl WorkspaceView {
             FocusTarget::Welcome => self.welcome_input.read(cx).focus_handle(cx),
             FocusTarget::Palette => self.palette_input.read(cx).focus_handle(cx),
             FocusTarget::Dialog => self.dialog_input.read(cx).focus_handle(cx),
+            FocusTarget::DialogSecond => self.dialog_second_input.read(cx).focus_handle(cx),
             FocusTarget::InlineRename => self.inline_rename_input.read(cx).focus_handle(cx),
             FocusTarget::Search => self.search_input.read(cx).focus_handle(cx),
             FocusTarget::VaultReplace => self.vault_replace_input.read(cx).focus_handle(cx),

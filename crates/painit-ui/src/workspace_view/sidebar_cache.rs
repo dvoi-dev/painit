@@ -1,8 +1,10 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use painit_core::RefactorRule;
+
 use super::*;
 use crate::preview::{ReadingOptions, parse_note};
-use crate::session::ReplaceOutcome;
+use crate::session::EditOutcome;
 
 /// Rows the Search pane lists.
 const MAX_SEARCH_ROWS: usize = 50;
@@ -51,10 +53,8 @@ impl WorkspaceView {
         // Text still in an open composition belongs to the note as well.
         self.commit_active_preedit(cx);
         self.sync_active_editor_draft(cx);
-        let job = match self
-            .session
-            .replace_job(&query, "", CaseSensitivity::Insensitive)
-        {
+        let rule = RefactorRule::literal(&query, &replacement, CaseSensitivity::Insensitive);
+        let job = match self.session.edit_job(rule.clone()) {
             Ok(job) => job,
             Err(error) => {
                 self.status = error.to_string();
@@ -64,23 +64,19 @@ impl WorkspaceView {
         };
         let epoch = self.session.cache_key().vault_epoch;
         let done = self.show_replace_progress("Searching", job.total(), cx);
-        let task = cx.background_spawn(async move { job.count(&done) });
+        let task = cx.background_spawn(async move { job.preview(&done) });
         cx.spawn(async move |this, cx| {
-            let scope = task.await;
+            let preview = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.replace_progress = None;
                 if this.session.cache_key().vault_epoch != epoch {
                     return;
                 }
-                if scope.occurrences == 0 {
+                if preview.changes == 0 {
                     this.status = format!("No note contains \u{201c}{query}\u{201d}");
                 } else if this.overlay == Overlay::None {
                     this.status = this.session.status().to_owned();
-                    this.overlay = Overlay::ConfirmReplaceAll(ReplaceAllRequest {
-                        needle: query,
-                        replacement,
-                        scope,
-                    });
+                    this.overlay = Overlay::ConfirmReplaceAll(ReplaceAllRequest { rule, preview });
                     this.pending_focus = Some(FocusTarget::Workspace);
                 } else {
                     this.status = "Replace all was cancelled by another dialog".to_owned();
@@ -105,11 +101,18 @@ impl WorkspaceView {
         }
         self.commit_active_preedit(cx);
         self.sync_active_editor_draft(cx);
-        let job = match self.session.replace_job(
-            &request.needle,
-            &request.replacement,
-            CaseSensitivity::Insensitive,
-        ) {
+        self.apply_rule_in_background(request.rule.clone(), "Replacing in", cx);
+    }
+
+    /// Runs a rule over the vault in the background and finishes the edit
+    /// when it completes.
+    pub(super) fn apply_rule_in_background(
+        &mut self,
+        rule: RefactorRule,
+        verb: &'static str,
+        cx: &mut Context<Self>,
+    ) {
+        let job = match self.session.edit_job(rule) {
             Ok(job) => job,
             Err(error) => {
                 self.status = error.to_string();
@@ -118,15 +121,15 @@ impl WorkspaceView {
             }
         };
         let epoch = self.session.cache_key().vault_epoch;
-        self.session.begin_replace(&job);
-        let done = self.show_replace_progress("Replacing in", job.total(), cx);
+        self.session.begin_edit(&job);
+        let done = self.show_replace_progress(verb, job.total(), cx);
         let task = cx.background_spawn(async move { job.run(&done) });
         cx.spawn(async move |this, cx| {
             let outcomes = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.replace_progress = None;
                 if this.session.cache_key().vault_epoch == epoch {
-                    this.finish_replace_all(outcomes, cx);
+                    this.finish_vault_edit(outcomes, cx);
                 }
             });
         })
@@ -134,11 +137,11 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    fn finish_replace_all(&mut self, outcomes: Vec<ReplaceOutcome>, cx: &mut Context<Self>) {
+    pub(super) fn finish_vault_edit(&mut self, outcomes: Vec<EditOutcome>, cx: &mut Context<Self>) {
         // Text typed meanwhile must be in the drafts before they are compared.
         self.commit_active_preedit(cx);
         self.sync_active_editor_draft(cx);
-        let report = self.session.finish_replace(outcomes);
+        let report = self.session.finish_edit(outcomes);
         if !report.changed.is_empty() {
             self.sidebar_cache.search.key = None;
             self.palette_cache.key = None;
@@ -177,7 +180,7 @@ impl WorkspaceView {
 
     /// Reports how far a background replacement pass is, until
     /// `replace_progress` is cleared. Returns the counter the job advances.
-    fn show_replace_progress(
+    pub(super) fn show_replace_progress(
         &mut self,
         verb: &'static str,
         total: usize,

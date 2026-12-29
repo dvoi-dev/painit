@@ -13,6 +13,7 @@ use gpui::{AppContext as _, ClickEvent, Entity, TestAppContext};
 use painit_core::canvas::Point;
 use painit_core::{NoteId, NotePath, SplitAxis, VaultChange, VaultChangeBatch};
 
+use super::RefactorPrompt;
 use super::save_tests::{on_disk, setup, setup_memory, wait_for_autosave};
 use crate::backend::{UiBackend, VaultSettings};
 use crate::session::test_support::{MemoryBackend, session_at};
@@ -372,5 +373,39 @@ fn replace_all_runs_in_the_background_and_keeps_text_typed_meanwhile(cx: &mut Te
         assert_eq!(view.editor.read(cx).content(), "typed word\n");
         assert!(view.session.is_dirty(&id("a.md")));
         assert!(view.conflict.is_some());
+    });
+}
+
+#[gpui::test]
+fn renaming_a_tag_previews_then_applies(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "#old\n"), ("b.md", "#old\n")]);
+    view.update(cx, |view, cx| {
+        view.open_refactor_tag(cx);
+        view.dialog_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("old", cx));
+        view.dialog_second_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("new", cx));
+        view.submit_refactor_input(cx);
+        assert_eq!(view.status, "Checking 2 notes\u{2026}");
+    });
+    cx.run_until_parked();
+    assert_eq!(on_disk(&backend, "a.md"), "#old\n");
+    view.update(cx, |view, cx| {
+        let Overlay::Refactor(RefactorPrompt::Confirm { rule, preview }) = view.overlay.clone()
+        else {
+            unreachable!("a confirmation");
+        };
+        assert_eq!((preview.files, preview.changes), (2, 2));
+        assert_eq!(preview.notes.len(), 2);
+        view.apply_refactor_rule(&rule, cx);
+        assert_eq!(view.status, "Applying in 2 notes\u{2026}");
+    });
+    cx.run_until_parked();
+    assert_eq!(on_disk(&backend, "a.md"), "#new\n");
+    assert_eq!(on_disk(&backend, "b.md"), "#new\n");
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.status, "Renamed 2 tags in 2 notes");
     });
 }

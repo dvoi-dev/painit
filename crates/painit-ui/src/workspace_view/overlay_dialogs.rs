@@ -189,21 +189,24 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
-        let crate::session::VaultReplaceScope { files, occurrences } = request.scope;
-        let places = if occurrences == 1 { "place" } else { "places" };
-        let notes = if files == 1 { "note" } else { "notes" };
-        let change = if request.replacement.is_empty() {
-            format!(
-                "\u{201c}{}\u{201d} is deleted in {occurrences} {places} in {files} {notes}.",
-                request.needle
-            )
-        } else {
-            format!(
-                "\u{201c}{}\u{201d} becomes \u{201c}{}\u{201d} in {occurrences} {places} in {files} {notes}.",
-                request.needle, request.replacement
-            )
+        let change = match &request.rule {
+            painit_core::RefactorRule::Literal {
+                needle,
+                replacement,
+                ..
+            } => {
+                if replacement.is_empty() {
+                    format!("\u{201c}{needle}\u{201d} is deleted in every note.")
+                } else {
+                    format!(
+                        "\u{201c}{needle}\u{201d} becomes \u{201c}{replacement}\u{201d} in every note."
+                    )
+                }
+            }
+            rule => rule.describe(request.preview.files, request.preview.changes),
         };
-        self.style_modal_card(div().id("confirm-replace-all-card"), 460.0)
+        let request_for_apply = request.clone();
+        self.style_modal_card(div().id("confirm-replace-all-card"), 720.0)
             .gap(px(12.0))
             .p(px(22.0))
             .child(
@@ -227,6 +230,7 @@ impl WorkspaceView {
                         "Unsaved edits in these notes are saved too. File recovery keeps the current text of each note.",
                     ),
             )
+            .child(self.render_vault_edit_diff(&request.preview))
             .child(
                 div()
                     .flex()
@@ -251,7 +255,7 @@ impl WorkspaceView {
                         "Replace all",
                         ButtonTone::Danger,
                         cx.listener(move |this, _event, _window, cx| {
-                            this.apply_replace_all(&request, cx);
+                            this.apply_replace_all(&request_for_apply, cx);
                         }),
                     )),
             )

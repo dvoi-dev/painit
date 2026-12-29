@@ -94,6 +94,7 @@ mod pdf_export;
 mod plugin_actions;
 mod popout_actions;
 mod preview_embeds;
+mod refactor_actions;
 mod search_actions;
 mod security;
 mod settings;
@@ -183,8 +184,8 @@ use settings_options::{
 use view_state::{
     ComposerPick, ComposerPickKind, ComposerPrompt, DialogMode, FocusTarget, InlineRename,
     InlineRenameLocation, MenuSubmenu, OpenTarget, Overlay, PaletteAction, PaletteEntry,
-    PaletteMode, PaneFocusState, PropertyEdit, PropertyEditTarget, ReplaceAllRequest,
-    UnsavedAction,
+    PaletteMode, PaneFocusState, PropertyEdit, PropertyEditTarget, RefactorInputKind,
+    RefactorPrompt, ReplaceAllRequest, UnsavedAction,
 };
 
 #[cfg(test)]
@@ -686,6 +687,7 @@ pub struct WorkspaceView {
     vault_replace_input: Entity<TextArea>,
     palette_input: Entity<TextArea>,
     dialog_input: Entity<TextArea>,
+    dialog_second_input: Entity<TextArea>,
     git_message_input: Entity<TextArea>,
     inline_rename_input: Entity<TextArea>,
     find_input: Entity<TextArea>,
@@ -695,6 +697,8 @@ pub struct WorkspaceView {
     plugin_subscriptions: BTreeMap<String, Subscription>,
     subscriptions: Vec<Subscription>,
     overlay: Overlay,
+    /// Whether the vault regex replace dialog matches case-sensitively.
+    refactor_case_sensitive: bool,
     inline_rename: Option<InlineRename>,
     pending_focus: Option<FocusTarget>,
     left_visible: bool,
@@ -1160,6 +1164,11 @@ impl WorkspaceView {
             area.set_key_context("DialogInput");
             area
         });
+        let dialog_second_input = cx.new(|cx| {
+            let mut area = TextArea::new(cx, InputMode::SingleLine, "New name", input_colors);
+            area.set_key_context("DialogInput");
+            area
+        });
         let git_message_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Commit message", input_colors);
             area.set_key_context("DialogInput");
@@ -1291,6 +1300,14 @@ impl WorkspaceView {
             },
         ));
         subscriptions.push(cx.subscribe(
+            &dialog_second_input,
+            |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
+                if let TextAreaEvent::Submitted { .. } = event {
+                    this.submit_refactor_input(cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
             &git_message_input,
             |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
                 if let TextAreaEvent::Submitted { .. } = event {
@@ -1338,6 +1355,7 @@ impl WorkspaceView {
             vault_replace_input,
             palette_input,
             dialog_input,
+            dialog_second_input,
             git_message_input,
             inline_rename_input,
             find_input,
@@ -1347,6 +1365,7 @@ impl WorkspaceView {
             plugin_subscriptions: BTreeMap::new(),
             subscriptions,
             overlay: Overlay::Welcome,
+            refactor_case_sensitive: true,
             inline_rename: None,
             pending_focus: Some(FocusTarget::Welcome),
             left_visible: true,

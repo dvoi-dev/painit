@@ -460,6 +460,17 @@ pub struct Tag {
     pub line: Option<u32>,
 }
 
+/// One inline `#tag` together with where it sits in the note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InlineTagSpan {
+    /// Tag text without the leading `#`.
+    pub name: String,
+    /// One-based line number in the original note.
+    pub line: u32,
+    /// Byte span of `#tag` within its line, after any leading BOM.
+    pub span: LinkSpan,
+}
+
 /// Category of a non-fatal parse warning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WarningKind {
@@ -726,6 +737,7 @@ struct BodyScanner {
     headings: Vec<Heading>,
     links: Vec<WikiLink>,
     inline_tags: Vec<Tag>,
+    tag_spans: Vec<InlineTagSpan>,
     block_ids: Vec<BlockId>,
     callouts: Vec<Callout>,
     highlights: Vec<Highlight>,
@@ -749,6 +761,7 @@ impl BodyScanner {
             headings: Vec::new(),
             links: Vec::new(),
             inline_tags: Vec::new(),
+            tag_spans: Vec::new(),
             block_ids: Vec::new(),
             callouts: Vec::new(),
             highlights: Vec::new(),
@@ -961,7 +974,12 @@ impl BodyScanner {
         links.extend(scanned.drain(..).map(|parsed| parsed.link));
         if tag_mask.contains('#') {
             let tag_mask = mask_destinations_and_html(&tag_mask);
-            scan_tags_into(&tag_mask, line_number, &mut self.inline_tags);
+            scan_tags_into(
+                &tag_mask,
+                line_number,
+                &mut self.inline_tags,
+                &mut self.tag_spans,
+            );
         }
     }
 }
@@ -1803,7 +1821,12 @@ fn column_of(line: &str, byte_offset: usize) -> u32 {
 }
 
 /// Scans a masked line for inline `#tags`.
-fn scan_tags_into(masked: &str, line_number: u32, tags: &mut Vec<Tag>) {
+fn scan_tags_into(
+    masked: &str,
+    line_number: u32,
+    tags: &mut Vec<Tag>,
+    spans: &mut Vec<InlineTagSpan>,
+) {
     let mut characters = masked.char_indices().peekable();
     let mut previous: Option<char> = None;
 
@@ -1839,8 +1862,25 @@ fn scan_tags_into(masked: &str, line_number: u32, tags: &mut Vec<Tag>) {
                 source: TagSource::Inline,
                 line: Some(line_number),
             });
+            spans.push(InlineTagSpan {
+                name: name.to_owned(),
+                line: line_number,
+                span: LinkSpan { start, end },
+            });
         }
     }
+}
+
+/// Lists every inline `#tag` of a note with its line and byte span.
+///
+/// Spans are measured against the line after any leading UTF-8 BOM is
+/// stripped, matching the spans [`WikiLink`] carries on the first line.
+#[must_use]
+pub fn inline_tag_spans(source: &str) -> Vec<InlineTagSpan> {
+    let split = split_document(source);
+    let mut scanner = BodyScanner::new(Vec::new());
+    scanner.scan_body(split.body, split.body_first_line, split.bom_bytes);
+    scanner.tag_spans
 }
 
 /// Returns whether `character` may follow the start of a tag.

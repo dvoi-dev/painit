@@ -153,7 +153,7 @@ fn replace_all_waits_for_agreement(cx: &mut TestAppContext) {
             _ => None,
         }
         .expect("a confirmation");
-        assert_eq!((request.scope.files, request.scope.occurrences), (2, 2));
+        assert_eq!((request.preview.files, request.preview.changes), (2, 2));
         view.apply_replace_all(&request, cx);
     });
     cx.run_until_parked();

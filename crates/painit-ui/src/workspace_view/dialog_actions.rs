@@ -780,6 +780,15 @@ impl WorkspaceView {
             self.create_link_note(target, cx);
             return;
         }
+        if let Overlay::Refactor(RefactorPrompt::Input(kind)) = self.overlay.clone() {
+            if kind.needs_second_field() {
+                self.pending_focus = Some(FocusTarget::DialogSecond);
+                cx.notify();
+            } else {
+                self.submit_refactor_input(cx);
+            }
+            return;
+        }
         if matches!(self.overlay, Overlay::Composer(ComposerPrompt::Pick(_))) {
             self.submit_composer_pick(content, Placement::Append, cx);
             return;
@@ -893,6 +902,7 @@ impl WorkspaceView {
             | Overlay::ConfirmDelete(_)
             | Overlay::ConfirmDeleteFolder(_)
  | Overlay::ConfirmReplaceAll(_)
+            | Overlay::Refactor(_)
             | Overlay::ConfirmLinkEdit(_)
             | Overlay::Recovery
             | Overlay::ConfirmClearHistory

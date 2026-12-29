@@ -253,6 +253,10 @@ random-note
 editor:format-note
 editor:toggle-format-on-save
 global-search:open-replace
+# Added by painit: vault-wide refactoring.
+painit:rename-tag
+painit:rename-property
+painit:regex-replace
 # Added by painit: vault health checks and client-side encryption.
 painit:vault-diagnostics
 painit:encrypt-note

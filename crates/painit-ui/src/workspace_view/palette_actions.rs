@@ -342,6 +342,10 @@ impl WorkspaceView {
             CoreCommand::VaultReplace => {
                 self.open_search_sidebar(FocusTarget::VaultReplace, cx);
             }
+            CoreCommand::RenameTag => self.open_refactor_tag(cx),
+            CoreCommand::RenameProperty => self.open_refactor_property(cx),
+            CoreCommand::RegexReplace => self.open_refactor_regex(cx),
+            CoreCommand::RenameHeading => self.open_rename_heading(cx),
             CoreCommand::FormatNote => self.format_active_note(cx),
             CoreCommand::DownloadAttachments => self.download_attachments(cx),
             CoreCommand::ToggleFormatOnSave => self.toggle_format_on_save(cx),

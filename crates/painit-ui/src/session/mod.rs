@@ -57,7 +57,9 @@ mod tests;
 pub use agent_write::AgentWrite;
 pub use composer::Extraction;
 pub use diagnostics::compute_vault_diagnostics;
-pub use replace::{ReplaceOutcome, VaultReplaceJob, VaultReplaceReport, VaultReplaceScope};
+pub use replace::{
+    EditOutcome, NoteDiffPreview, VaultEditJob, VaultEditPreview, VaultEditReport, VaultEditScope,
+};
 
 /// Errors raised by session operations.
 #[derive(Debug, Error)]

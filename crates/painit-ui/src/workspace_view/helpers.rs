@@ -865,6 +865,7 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         Overlay::Dialog(_) | Overlay::Composer(ComposerPrompt::Pick(_)) => {
             Some(FocusTarget::Dialog)
         }
+        Overlay::Refactor(RefactorPrompt::Input(_)) => Some(FocusTarget::Dialog),
         Overlay::CreateLink(_)
         | Overlay::FileMenu { .. }
         | Overlay::SidebarMenu { .. }
@@ -873,6 +874,7 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::ConfirmDelete(_)
         | Overlay::ConfirmDeleteFolder(_)
         | Overlay::ConfirmReplaceAll(_)
+        | Overlay::Refactor(RefactorPrompt::Confirm { .. })
         | Overlay::ConfirmLinkEdit(_)
         | Overlay::Recovery
         | Overlay::ConfirmClearHistory

@@ -26,6 +26,7 @@ pub mod paste;
 pub mod pdf_export;
 pub mod plugin_contract;
 pub mod ports;
+pub mod refactor;
 pub mod search;
 pub mod settings;
 pub mod slash;
@@ -64,7 +65,8 @@ pub use index_cache::{
 };
 pub use lint::{FormatOptions, FormatResult, LintIssue, LintRule, format_markdown, lint_markdown};
 pub use markdown::{
-    Document, Heading, HeadingLevel, ParseWarning, Tag, TagSource, WarningKind, WikiLink,
+    Document, Heading, HeadingLevel, InlineTagSpan, ParseWarning, Tag, TagSource, WarningKind,
+    WikiLink, inline_tag_spans,
 };
 pub use note::{
     ContentDigest, Note, NoteContent, NoteId, NotePath, VaultId, has_markdown_extension,
@@ -83,6 +85,7 @@ pub use ports::{
     NoteFileMetadata, PathError, PlatformPaths, ResyncRequirement, VaultChange, VaultChangeBatch,
     VaultChangeSource, VaultScanner, VaultStorage,
 };
+pub use refactor::{HeadingRename, RefactorError, RefactorRule};
 pub use search::{
     FullTextQuery, FuzzyMatch, MAX_SNIPPET_LINES, MAX_SWITCH_RESULTS, MatchLine, PropertyCompare,
     SearchDocument, SearchError, SearchExpr, SearchField, SearchIndex, SearchResult, SearchScope,

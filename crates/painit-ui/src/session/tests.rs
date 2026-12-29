@@ -747,7 +747,7 @@ fn vault_replace_writes_drafts_reads_indexed_notes_and_skips_clean_ones() {
         .replace_in_vault("needle", "pin", painit_core::CaseSensitivity::Insensitive)
         .unwrap();
     assert_eq!(report.files_changed, 2);
-    assert_eq!(report.replacements, 2);
+    assert_eq!(report.changes, 2);
     assert_eq!(report.failures, Vec::<String>::new());
     assert!(report.changed.contains(&alpha));
     assert_eq!(
@@ -772,7 +772,7 @@ fn vault_replace_writes_drafts_reads_indexed_notes_and_skips_clean_ones() {
     let empty = session
         .replace_in_vault("", "x", painit_core::CaseSensitivity::Sensitive)
         .unwrap();
-    assert_eq!(empty, super::VaultReplaceReport::default());
+    assert_eq!(empty, super::VaultEditReport::default());
 }
 
 #[test]
@@ -1907,7 +1907,7 @@ fn replace_in_vault_keeps_history_and_respects_the_disk() {
     backend.set_note("c.md", "needle c, changed elsewhere\n");
 
     let scope = session.count_in_vault("needle", Insensitive).unwrap();
-    assert_eq!((scope.files, scope.occurrences), (2, 2));
+    assert_eq!((scope.files, scope.changes), (2, 2));
     let report = session
         .replace_in_vault("needle", "pin", Insensitive)
         .unwrap();
@@ -1943,6 +1943,112 @@ fn replace_status_uses_singular_and_plural_nouns() {
     );
     session.replace_in_vault("one", "two", Sensitive).unwrap();
     assert_eq!(session.status(), "Replaced 2 occurrences in 2 notes");
+}
+
+#[test]
+fn tag_and_property_renames_share_the_vault_edit_pipeline() {
+    use super::test_support::session_with;
+
+    let (backend, mut session) = session_with(
+        &[
+            (
+                "a.md",
+                "---\ntopics: [one]\ntags: [old]\n---\n#old #old/sub\n",
+            ),
+            ("b.md", "---\ntopics: [two]\n---\n#old\n"),
+        ],
+        VaultSettings::default(),
+    );
+    let tag_report = session.rename_tag_in_vault("old", "new").unwrap();
+    assert_eq!(tag_report.files_changed, 2);
+    assert_eq!(tag_report.changes, 4);
+    assert_eq!(
+        backend.note("a.md").as_deref(),
+        Some("---\ntopics: [one]\ntags:\n  - new\n---\n#new #new/sub\n")
+    );
+    assert_eq!(backend.recovery_texts("a.md").len(), 1);
+    assert_eq!(session.status(), "Renamed 4 tags in 2 notes");
+
+    let property_report = session.rename_property_in_vault("topics", "tags").unwrap();
+    assert_eq!(property_report.files_changed, 2);
+    assert_eq!(
+        backend.note("b.md").as_deref(),
+        Some("---\ntags: [two]\n---\n#new\n")
+    );
+    assert!(
+        backend
+            .note("a.md")
+            .unwrap()
+            .contains("tags:\n  - new\n  - one"),
+        "{:?}",
+        backend.note("a.md")
+    );
+    assert_eq!(session.status(), "Renamed 2 properties in 2 notes");
+}
+
+#[test]
+fn regex_replace_in_vault_expands_captures_and_rejects_bad_patterns() {
+    use super::test_support::session_with;
+    use painit_core::CaseSensitivity::Sensitive;
+
+    let (backend, mut session) = session_with(
+        &[("a.md", "item-12\n"), ("b.md", "no match\n")],
+        VaultSettings::default(),
+    );
+    let report = session
+        .regex_replace_in_vault(r"(\w+)-(\d+)", "$2:$1", Sensitive)
+        .unwrap();
+    assert_eq!(report.files_changed, 1);
+    assert_eq!(report.changes, 1);
+    assert_eq!(backend.note("a.md").as_deref(), Some("12:item\n"));
+    assert!(matches!(
+        session.regex_replace_in_vault("(", "", Sensitive),
+        Err(super::SessionError::InvalidRequest(_))
+    ));
+}
+
+#[test]
+fn a_preview_counts_and_diffs_without_writing() {
+    use std::sync::atomic::AtomicUsize;
+
+    use super::test_support::session_with;
+    use painit_core::{CaseSensitivity::Sensitive, RefactorRule};
+
+    let (backend, session) = session_with(
+        &[("a.md", "old\n"), ("b.md", "old\n")],
+        VaultSettings::default(),
+    );
+    let job = session
+        .edit_job(RefactorRule::literal("old", "new", Sensitive))
+        .unwrap();
+    let preview = job.preview(&AtomicUsize::new(0));
+    assert_eq!((preview.files, preview.changes), (2, 2));
+    assert_eq!(preview.notes.len(), 2);
+    assert_eq!(preview.notes[0].path, "a.md");
+    assert!(!preview.notes[0].diff.hunks.is_empty());
+    assert_eq!(backend.note("a.md").as_deref(), Some("old\n"));
+}
+
+#[test]
+fn renaming_a_heading_updates_links_across_notes() {
+    use super::test_support::session_with;
+
+    let (backend, mut session) = session_with(
+        &[
+            ("a.md", "# Plan\n## Steps\n"),
+            ("b.md", "See [[a#Steps]]\n"),
+        ],
+        VaultSettings::default(),
+    );
+    let note = NoteId::new("a.md").unwrap();
+    let report = session
+        .rename_heading_in_vault(&note, "Steps", "Next")
+        .unwrap();
+    assert_eq!(report.files_changed, 2);
+    assert_eq!(report.changes, 2);
+    assert_eq!(backend.note("a.md").as_deref(), Some("# Plan\n## Next\n"));
+    assert_eq!(backend.note("b.md").as_deref(), Some("See [[a#Next]]\n"));
+    assert_eq!(session.status(), "Updated 2 heading references in 2 notes");
 }
 
 #[test]
@@ -2354,7 +2460,7 @@ fn a_replacement_holds_saves_and_keeps_text_typed_while_it_ran() {
     let job = session
         .replace_job("word", "term", painit_core::CaseSensitivity::Sensitive)
         .unwrap();
-    session.begin_replace(&job);
+    session.begin_edit(&job);
 
     session.set_note_content(&id("a.md"), "word typed\n".to_owned());
     assert!(
@@ -2367,7 +2473,7 @@ fn a_replacement_holds_saves_and_keeps_text_typed_while_it_ran() {
         path: NotePath::parse("a.md").unwrap(),
     }]);
     assert!(echo.conflicts.is_empty());
-    let report = session.finish_replace(outcomes);
+    let report = session.finish_edit(outcomes);
 
     assert_eq!(report.files_changed, 2);
     assert_eq!(report.failures.len(), 1, "{:?}", report.failures);

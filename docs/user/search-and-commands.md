@@ -101,13 +101,39 @@ The Search pane toolbar has:
 
 Below the search field, the **Replace in vault** input and **Replace all**
 button replace the literal query, ignoring case, in every note in the vault.
-painit first says how many places in how many notes would change and asks
-before it writes. Unsaved edits are included and saved too. Each note's
+painit first counts the changes, shows a line diff of every affected note, and
+asks before it writes. Unsaved edits are included and saved too. Each note's
 previous text is kept in its [local history](file-recovery.md), and a note
 whose unsaved edits conflict with a change on disk is left alone and named in
 the status bar. The field is also focused by the **Search:
 Replace in vault** command (`global-search:open-replace`); **Search: Search
 in all files** (`global-search:open`) opens the Search pane itself.
+
+## Vault-wide refactoring
+
+Four commands change many notes at once and share the same preview, conflict,
+and local-history pipeline as **Replace all**: nothing is written until you
+confirm the counted changes and their diff preview, unsaved edits are included,
+a note whose draft conflicts with a disk change is left alone, and every
+rewritten note's previous text goes into [local history](file-recovery.md).
+
+- **Vault: Rename or merge tag...** (`painit:rename-tag`) renames every
+  inline `#tag` and frontmatter `tags` entry with the old name, ignoring case.
+  Nested tags below it follow (`#project/sub` becomes `#area/sub`). Naming an
+  existing tag merges into it and drops duplicates.
+- **Vault: Rename or merge property...** (`painit:rename-property`) renames a
+  frontmatter key in every note. Where the new key already exists, the old
+  value merges into it: lists are unioned, equal scalars stay one, two
+  different scalars become a two-item list, and nested mappings are left
+  alone.
+- **Vault: Regex replace...** (`painit:regex-replace`) matches a regular
+  expression in every note with `$1` to `$9` capture groups (`$0` is the whole
+  match, `$$` a literal dollar sign). **Aa** toggles case sensitivity, which
+  is on by default. An invalid pattern is reported before anything is counted.
+- **Rename this heading...** (`editor:rename-heading`) renames the heading on
+  the caret's line and updates every `[[Note#Heading]]` link that points at
+  it, including aliases, embeds, nested heading paths, and same-note
+  `[[#Heading]]` links. Block references (`[[Note#^id]]`) are left alone.
 
 ## Command palette
 
