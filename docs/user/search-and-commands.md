@@ -116,6 +116,7 @@ and local-history pipeline as **Replace all**: nothing is written until you
 confirm the counted changes and their diff preview, unsaved edits are included,
 a note whose draft conflicts with a disk change is left alone, and every
 rewritten note's previous text goes into [local history](file-recovery.md).
+None of them has a default hotkey; bind one in **Settings → Hotkeys**.
 
 - **Vault: Rename or merge tag...** (`painit:rename-tag`) renames every
   inline `#tag` and frontmatter `tags` entry with the old name, ignoring case.
