@@ -61,6 +61,9 @@ pub fn note_path(
 }
 
 /// Builds the template stamp for a civil date at `offset_seconds` east of UTC.
+///
+/// The time of day is midnight, so a periodic note path stays stable for the
+/// whole day even when its format contains time tokens.
 #[must_use]
 pub fn stamp_for_date(date: Date, offset_seconds: i32) -> Stamp {
     Stamp {
@@ -211,7 +214,7 @@ mod tests {
             note_path(&config, Period::Weekly, &at)
                 .expect("weekly path")
                 .as_str(),
-            "2026-W53.md"
+            "2027-W01.md"
         );
         assert_eq!(
             note_path(&config, Period::Monthly, &at)
@@ -228,7 +231,7 @@ mod tests {
             folder: Some("Journal".to_owned()),
             template: Some("Templates/Daily.md".to_owned()),
             weekly: Some(PeriodicNoteConfig {
-                format: Some("gggg-[W]ww".to_owned()),
+                format: Some("GGGG-[W]WW".to_owned()),
                 folder: Some("Journal/Weeks".to_owned()),
                 template: Some("Templates/Week.md".to_owned()),
                 ..PeriodicNoteConfig::default()
@@ -252,7 +255,7 @@ mod tests {
             note_path(&config, Period::Weekly, &at)
                 .expect("weekly path")
                 .as_str(),
-            "Journal/Weeks/2027-W01.md"
+            "Journal/Weeks/2026-W53.md"
         );
         assert_eq!(
             note_path(&config, Period::Monthly, &at)

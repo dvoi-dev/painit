@@ -1,8 +1,8 @@
 use super::{
-    AnyElement, App, ClickEvent, Context, DialogMode, FONT_UI_SMALL, HEADER_HEIGHT, IconName,
-    InteractiveElement, IntoElement, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, ParentElement, RADIUS_S,
-    SUBHEADER_HEIGHT, SidebarEdge, SidebarTab, StatefulInteractiveElement, Styled, TabState,
-    Window, WorkspaceView, div, icon, px,
+    AnyElement, App, ClickEvent, Context, DialogMode, FONT_UI_SMALL, FluentBuilder, HEADER_HEIGHT,
+    IconName, InteractiveElement, IntoElement, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, ParentElement,
+    RADIUS_S, SUBHEADER_HEIGHT, SidebarEdge, SidebarTab, StatefulInteractiveElement, Styled,
+    TabState, Window, WorkspaceView, div, icon, px,
 };
 
 impl WorkspaceView {
@@ -52,10 +52,10 @@ impl WorkspaceView {
             .flex()
             .flex_row()
             .items_center()
-            .gap(px(4.0))
+            .gap(px(2.0))
             .h(px(HEADER_HEIGHT))
             .flex_shrink_0()
-            .px(px(8.0))
+            .px(px(4.0))
             .border_b_1()
             .border_color(theme.divider)
             .child(self.sidebar_tab_button(
@@ -98,6 +98,20 @@ impl WorkspaceView {
                 },
                 cx.listener(Self::sidebar_bookmarks_clicked),
             ))
+            .when(self.session.core_plugin_enabled("daily-notes"), |row| {
+                row.child(self.sidebar_tab_button(
+                    "sidebar-calendar",
+                    IconName::Calendar,
+                    if self.sidebar_tab == SidebarTab::Calendar {
+                        TabState::Active
+                    } else {
+                        TabState::Inactive
+                    },
+                    cx.listener(|this, _event, window, cx| {
+                        this.sidebar_calendar_clicked(window, cx);
+                    }),
+                ))
+            })
             .child(div().flex_1())
             .child(
                 div()

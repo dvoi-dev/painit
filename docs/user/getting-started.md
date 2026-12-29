@@ -96,6 +96,10 @@ returns to the current month. Run **Daily notes: Open today's daily note**
 current daily, weekly, or monthly periodic note; the previous/next commands
 step between existing notes of that period.
 
+Periodic note paths use the start of the period's day, so time tokens in a
+format resolve to `00:00`. The default formats are `YYYY-MM-DD` for daily
+notes, `gggg-[W]ww` for weekly notes, and `YYYY-MM` for monthly notes.
+
 Useful first moves:
 
 | Action | How |

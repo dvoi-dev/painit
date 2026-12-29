@@ -1794,7 +1794,7 @@ fn weekly_and_monthly_notes_open_create_and_step(cx: &mut gpui::TestAppContext) 
     view.update(cx, |view, cx| {
         view.open_periodic_note(Period::Weekly, day, cx);
         let active = view.session.active_note().expect("weekly note is open");
-        assert_eq!(active.as_str(), "weekly/2026-W53.md");
+        assert_eq!(active.as_str(), "weekly/2027-W01.md");
         assert_eq!(view.editor.read(cx).content(), "Week of 2026-12-29\n");
 
         view.open_periodic_note(Period::Monthly, day, cx);
@@ -1912,6 +1912,13 @@ fn calendar_pane_marks_daily_notes_and_opens_or_creates_on_click(cx: &mut gpui::
             view.session
                 .index()
                 .is_some_and(|index| index.contains(&created))
+        );
+        view.refresh_sidebar_cache();
+        assert!(
+            view.sidebar_cache
+                .calendar
+                .existing
+                .contains(&(2026, 12, 11))
         );
 
         view.open_calendar_day(date(2027, 1, 1), cx);

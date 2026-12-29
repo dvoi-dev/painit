@@ -17,8 +17,9 @@ use serde_json::{Map, Number, Value};
 /// What a daily note is named when the format is empty or absent.
 pub const DAILY_NOTE_DEFAULT_FORMAT: &str = "YYYY-MM-DD";
 
-/// What a weekly note is named when its format is empty or absent.
-pub const WEEKLY_NOTE_DEFAULT_FORMAT: &str = "GGGG-[W]WW";
+/// What a weekly note is named when its format is empty or absent: moment's
+/// `en` locale week, matching Obsidian's periodic-notes default.
+pub const WEEKLY_NOTE_DEFAULT_FORMAT: &str = "gggg-[W]ww";
 
 /// What a monthly note is named when its format is empty or absent.
 pub const MONTHLY_NOTE_DEFAULT_FORMAT: &str = "YYYY-MM";
