@@ -50,6 +50,7 @@ painit ~/Vault/Daily/2026-12-09.md
 painit --note "Daily/2026-12-09"
 painit "painit://open?file=Daily%2F2026-12-09"
 painit --search "tag:project"
+painit capture "Call the bank tomorrow"
 painit --help
 ```
 

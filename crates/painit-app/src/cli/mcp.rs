@@ -84,9 +84,11 @@ fn usage() -> String {
          \n\
          Speaks the Model Context Protocol over stdin/stdout (JSON-RPC 2.0, one message per\n\
          line) and forwards tool calls to the running painit window through its local socket.\n\
-         Tools: search, backlinks, frontmatter, bases_list, bases_query. Each tool also takes an\n\
+         Tools: search, backlinks, frontmatter, bases_list, bases_query, create_note,\n\
+         append_note, update_note, set_property, remove_property. Each tool also takes an\n\
          optional `vault` argument to override --vault. Without --vault the most recently used\n\
-         open vault answers. Calls fail with an error when painit is not running.\n",
+         open vault answers. Write tools need Local CLI and MCP writes enabled for the vault and\n\
+         accept `dry_run: true` to preview. Calls fail with an error when painit is not running.\n",
         env!("PAINIT_VERSION")
     )
 }
@@ -181,10 +183,14 @@ fn initialize_result(params: Option<&JsonValue>) -> JsonValue {
             "name": "painit",
             "version": env!("PAINIT_SEMVER"),
         },
-        "instructions": "Query the running painit desktop app's live vault index: search notes, list backlinks, read frontmatter, and run Bases views.",
+        "instructions": "Query and edit the running painit desktop app's live vault: search notes, list backlinks, read frontmatter, run Bases views, and, when Local CLI and MCP writes are enabled for the vault, create, append to, and update notes and properties. Write tools accept dry_run to preview without writing.",
     })
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the MCP tool list is one table of names, descriptions, and schemas"
+)]
 fn tool_definitions() -> JsonValue {
     json!([
         {
@@ -246,6 +252,78 @@ fn tool_definitions() -> JsonValue {
                     "vault": {"type": "string", "description": "Vault folder path or folder name; overrides the server's --vault."}
                 },
                 "required": ["base"]
+            }
+        },
+        {
+            "name": "create_note",
+            "description": "Create a new Markdown note. Refuses an existing file, hidden paths, traversal, and symlinks. Requires Local CLI and MCP writes for the vault; dry_run checks the path and previews the text without writing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note": {"type": "string", "description": "Vault-relative note path or name; .md is implied."},
+                    "content": {"type": "string", "description": "Note text; defaults to empty."},
+                    "properties": {"type": "object", "description": "Frontmatter properties to write above the content."},
+                    "dry_run": {"type": "boolean", "description": "Preview the result without writing."},
+                    "vault": {"type": "string", "description": "Vault folder path or folder name; overrides the server's --vault."}
+                },
+                "required": ["note"]
+            }
+        },
+        {
+            "name": "append_note",
+            "description": "Append text to the end of an existing note. The earlier text is saved to local history first. Requires Local CLI and MCP writes; dry_run previews without writing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note": {"type": "string", "description": "Vault-relative note path or a note name; .md is implied."},
+                    "content": {"type": "string", "description": "Text to append verbatim."},
+                    "dry_run": {"type": "boolean", "description": "Preview the result without writing."},
+                    "vault": {"type": "string", "description": "Vault folder path or folder name; overrides the server's --vault."}
+                },
+                "required": ["note", "content"]
+            }
+        },
+        {
+            "name": "update_note",
+            "description": "Replace an existing note's text. The earlier text is saved to local history first. Requires Local CLI and MCP writes; dry_run previews without writing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note": {"type": "string", "description": "Vault-relative note path or a note name; .md is implied."},
+                    "content": {"type": "string", "description": "The note's new text."},
+                    "dry_run": {"type": "boolean", "description": "Preview the result without writing."},
+                    "vault": {"type": "string", "description": "Vault folder path or folder name; overrides the server's --vault."}
+                },
+                "required": ["note", "content"]
+            }
+        },
+        {
+            "name": "set_property",
+            "description": "Set a frontmatter property on a note, adding the frontmatter block when absent. Values may be strings, numbers, booleans, arrays of scalars, or null for an empty property. Requires Local CLI and MCP writes; dry_run previews without writing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note": {"type": "string", "description": "Vault-relative note path or a note name; .md is implied."},
+                    "key": {"type": "string", "description": "Frontmatter property key."},
+                    "value": {"description": "Property value as JSON."},
+                    "dry_run": {"type": "boolean", "description": "Preview the result without writing."},
+                    "vault": {"type": "string", "description": "Vault folder path or folder name; overrides the server's --vault."}
+                },
+                "required": ["note", "key", "value"]
+            }
+        },
+        {
+            "name": "remove_property",
+            "description": "Remove a frontmatter property from a note, removing the block when it was the last one. Requires Local CLI and MCP writes; dry_run previews without writing.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "note": {"type": "string", "description": "Vault-relative note path or a note name; .md is implied."},
+                    "key": {"type": "string", "description": "Frontmatter property key."},
+                    "dry_run": {"type": "boolean", "description": "Preview the result without writing."},
+                    "vault": {"type": "string", "description": "Vault folder path or folder name; overrides the server's --vault."}
+                },
+                "required": ["note", "key"]
             }
         }
     ])
@@ -317,6 +395,55 @@ fn tool_request(
                 "view": optional_string(args, "view")?,
             }),
         ),
+        "create_note" => {
+            let properties = match args.get("properties") {
+                None | Some(JsonValue::Null) => JsonValue::Null,
+                Some(value @ JsonValue::Object(_)) => value.clone(),
+                Some(_) => return Err("`properties` must be an object".to_owned()),
+            };
+            AgentRequest::new(
+                "create_note".to_owned(),
+                json!({
+                    "note": required_string(args, "note")?,
+                    "content": optional_string(args, "content")?,
+                    "properties": properties,
+                    "dry_run": optional_bool(args, "dry_run")?.unwrap_or(false),
+                }),
+            )
+        }
+        "append_note" => AgentRequest::new(
+            "append_note".to_owned(),
+            json!({
+                "note": required_string(args, "note")?,
+                "content": required_string(args, "content")?,
+                "dry_run": optional_bool(args, "dry_run")?.unwrap_or(false),
+            }),
+        ),
+        "update_note" => AgentRequest::new(
+            "update_note".to_owned(),
+            json!({
+                "note": required_string(args, "note")?,
+                "content": required_text(args, "content")?,
+                "dry_run": optional_bool(args, "dry_run")?.unwrap_or(false),
+            }),
+        ),
+        "set_property" => AgentRequest::new(
+            "set_property".to_owned(),
+            json!({
+                "note": required_string(args, "note")?,
+                "key": required_string(args, "key")?,
+                "value": required_value(args, "value")?.clone(),
+                "dry_run": optional_bool(args, "dry_run")?.unwrap_or(false),
+            }),
+        ),
+        "remove_property" => AgentRequest::new(
+            "remove_property".to_owned(),
+            json!({
+                "note": required_string(args, "note")?,
+                "key": required_string(args, "key")?,
+                "dry_run": optional_bool(args, "dry_run")?.unwrap_or(false),
+            }),
+        ),
         other => return Err(format!("unknown tool `{other}`")),
     };
     Ok((vault, request))
@@ -328,6 +455,20 @@ fn required_string(args: &Map<String, JsonValue>, key: &str) -> Result<String, S
         .map(str::to_owned)
         .filter(|value| !value.trim().is_empty())
         .ok_or_else(|| format!("`{key}` must be a non-empty string"))
+}
+
+fn required_text(args: &Map<String, JsonValue>, key: &str) -> Result<String, String> {
+    args.get(key)
+        .and_then(JsonValue::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("`{key}` must be a string"))
+}
+
+fn required_value<'a>(
+    args: &'a Map<String, JsonValue>,
+    key: &str,
+) -> Result<&'a JsonValue, String> {
+    args.get(key).ok_or_else(|| format!("`{key}` is required"))
 }
 
 fn optional_string(args: &Map<String, JsonValue>, key: &str) -> Result<Option<String>, String> {
@@ -460,7 +601,7 @@ mod tests {
     }
 
     #[test]
-    fn tools_list_names_all_five_tools() {
+    fn tools_list_names_every_tool() {
         let request = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
         let response = call(&request.to_string(), AgentResponse::ok(json!({}))).expect("response");
         let tools: Vec<&str> = response["result"]["tools"]
@@ -476,9 +617,60 @@ mod tests {
                 "backlinks",
                 "frontmatter",
                 "bases_list",
-                "bases_query"
+                "bases_query",
+                "create_note",
+                "append_note",
+                "update_note",
+                "set_property",
+                "remove_property"
             ]
         );
+    }
+
+    #[test]
+    fn write_tools_build_requests_with_dry_run_and_properties() {
+        let (_, create) = tool_request(
+            "create_note",
+            &json!({
+                "note": "Inbox/New",
+                "content": "Body",
+                "properties": {"status": "draft", "count": 2},
+                "dry_run": true,
+            }),
+        )
+        .expect("create request");
+        assert_eq!(create.method, "create_note");
+        assert_eq!(create.params["note"], "Inbox/New");
+        assert_eq!(create.params["content"], "Body");
+        assert_eq!(create.params["properties"]["status"], "draft");
+        assert_eq!(create.params["properties"]["count"], 2);
+        assert_eq!(create.params["dry_run"], true);
+
+        let (_, append) = tool_request("append_note", &json!({"note": "A", "content": "more"}))
+            .expect("append request");
+        assert_eq!(append.method, "append_note");
+        assert_eq!(append.params["content"], "more");
+        assert_eq!(append.params["dry_run"], false);
+
+        let (_, update) = tool_request("update_note", &json!({"note": "A", "content": ""}))
+            .expect("update request");
+        assert_eq!(update.method, "update_note");
+        assert_eq!(update.params["content"], "");
+
+        let (_, set) = tool_request(
+            "set_property",
+            &json!({"note": "A", "key": "status", "value": ["a", "b"], "dry_run": true}),
+        )
+        .expect("set request");
+        assert_eq!(set.method, "set_property");
+        assert_eq!(set.params["key"], "status");
+        assert_eq!(set.params["value"], json!(["a", "b"]));
+        assert_eq!(set.params["dry_run"], true);
+
+        let (_, remove) = tool_request("remove_property", &json!({"note": "A", "key": "status"}))
+            .expect("remove request");
+        assert_eq!(remove.method, "remove_property");
+        assert_eq!(remove.params["key"], "status");
     }
 
     #[test]
@@ -538,6 +730,16 @@ mod tests {
         assert!(tool_request("backlinks", &json!({})).is_err());
         assert!(tool_request("search", &json!({"query": "x", "tags": "nope"})).is_err());
         assert!(tool_request("search", &json!({"query": "x", "limit": -1})).is_err());
+        assert!(tool_request("create_note", &json!({})).is_err());
+        assert!(tool_request("create_note", &json!({"note": "A", "properties": "nope"})).is_err());
+        assert!(tool_request("append_note", &json!({"note": "A", "content": ""})).is_err());
+        assert!(tool_request("update_note", &json!({"note": "A"})).is_err());
+        assert!(tool_request("set_property", &json!({"note": "A", "key": "k"})).is_err());
+        assert!(
+            tool_request("set_property", &json!({"note": "A", "key": "", "value": 1})).is_err()
+        );
+        assert!(tool_request("remove_property", &json!({"note": "A"})).is_err());
+        assert!(tool_request("create_note", &json!({"note": "A", "dry_run": "yes"})).is_err());
         assert!(tool_request("nope", &json!({})).is_err());
     }
 

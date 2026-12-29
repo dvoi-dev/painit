@@ -340,11 +340,12 @@ pub(super) enum AppToggle {
     FormatOnSave,
     Spellcheck,
     CliAccess,
+    CliWriteAccess,
     SettingsPopoutWindow,
 }
 
 impl AppToggle {
-    pub(super) const GENERAL: [Self; 1] = [Self::CliAccess];
+    pub(super) const GENERAL: [Self; 2] = [Self::CliAccess, Self::CliWriteAccess];
     pub(super) const WINDOW: [Self; 1] = [Self::SettingsPopoutWindow];
 
     pub(super) const fn label(self) -> &'static str {
@@ -370,6 +371,7 @@ impl AppToggle {
             Self::FormatOnSave => "Format on save",
             Self::Spellcheck => "Spellcheck",
             Self::CliAccess => "Local CLI and MCP access",
+            Self::CliWriteAccess => "Local CLI and MCP writes",
             Self::SettingsPopoutWindow => "Open settings in a new window",
         }
     }
@@ -397,6 +399,7 @@ impl AppToggle {
             Self::FormatOnSave => app.format_on_save.unwrap_or(false),
             Self::Spellcheck => app.spellcheck_enabled(),
             Self::CliAccess => app.cli_access_enabled(),
+            Self::CliWriteAccess => app.cli_write_access_enabled(),
             Self::SettingsPopoutWindow => app.settings_popout_window.unwrap_or(false),
         }
     }
@@ -425,6 +428,7 @@ impl AppToggle {
             Self::FormatOnSave => app.format_on_save = Some(enabled),
             Self::Spellcheck => app.spellcheck = Some(enabled),
             Self::CliAccess => app.cli_enabled = Some(enabled),
+            Self::CliWriteAccess => app.cli_write_enabled = Some(enabled),
             Self::SettingsPopoutWindow => app.settings_popout_window = Some(enabled),
         }
     }

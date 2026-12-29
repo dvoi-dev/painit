@@ -1,4 +1,4 @@
-//! Query commands that talk to the running painit window.
+//! Query and write commands that talk to the running painit window.
 //!
 //! Every command sends one JSON request over the same per-vault socket the
 //! single-instance handover uses and prints the answer. Nothing touches a
@@ -16,7 +16,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use painit_ui::agent::{AgentRequest, AgentResponse};
-use serde_json::{Value as JsonValue, json};
+use serde_json::{Map, Value as JsonValue, json};
 
 use super::target;
 
@@ -84,7 +84,8 @@ fn send(
     Err("agent queries need a running painit on a Unix socket".to_owned())
 }
 
-/// Runs `painit search`, `backlinks`, `frontmatter`, `bases`, or `mcp`.
+/// Runs `painit search`, `backlinks`, `frontmatter`, `bases`, `create`,
+/// `append`, `update`, `property`, or `mcp`.
 ///
 /// Returns `None` when the first argument is not a command, so the caller
 /// continues with the normal window-opening command line.
@@ -93,12 +94,17 @@ pub(crate) fn run_subcommand(args: &[OsString]) -> Option<anyhow::Result<()>> {
     let rest = &args[1..];
     match first.as_ref() {
         "search" | "backlinks" | "frontmatter" | "bases" => Some(run_query(first.as_ref(), rest)),
+        "create" | "append" | "update" | "property" => Some(run_write(first.as_ref(), rest)),
         "mcp" => Some(super::mcp::run(rest)),
         _ => None,
     }
 }
 
 #[derive(Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "the parsed command line mirrors independent switch flags"
+)]
 struct ParsedArgs {
     positionals: Vec<String>,
     vault: Option<String>,
@@ -108,6 +114,9 @@ struct ParsedArgs {
     limit: Option<usize>,
     case_sensitive: bool,
     view: Option<String>,
+    dry_run: bool,
+    content: Option<String>,
+    properties: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +138,17 @@ fn allowed_flags(command: &str) -> Vec<(&'static str, FlagKind)> {
             ("case-sensitive", FlagKind::Switch),
         ]),
         "bases query" => flags.push(("view", FlagKind::Value)),
+        "create" => flags.extend([
+            ("content", FlagKind::Value),
+            ("property", FlagKind::Value),
+            ("dry-run", FlagKind::Switch),
+        ]),
+        "append" | "update" => {
+            flags.extend([("content", FlagKind::Value), ("dry-run", FlagKind::Switch)]);
+        }
+        "property set" | "property remove" => {
+            flags.push(("dry-run", FlagKind::Switch));
+        }
         _ => {}
     }
     flags
@@ -197,6 +217,9 @@ fn parse_args(args: &[OsString], command: &str) -> Result<ParsedArgs, String> {
             }
             "case-sensitive" => parsed.case_sensitive = true,
             "view" => parsed.view = Some(require_value(flag, value)?),
+            "dry-run" => parsed.dry_run = true,
+            "content" => parsed.content = Some(value.unwrap_or_default()),
+            "property" => parsed.properties.push(require_value(flag, value)?),
             other => return Err(format!("unhandled option `--{other}`")),
         }
     }
@@ -209,6 +232,324 @@ fn require_value(flag: &str, value: Option<String>) -> Result<String, String> {
         return Err(format!("--{flag} needs a value"));
     }
     Ok(value)
+}
+
+enum WriteKind {
+    Create {
+        note: String,
+        content: String,
+        properties: Map<String, JsonValue>,
+        dry_run: bool,
+    },
+    Append {
+        note: String,
+        content: String,
+        dry_run: bool,
+    },
+    Update {
+        note: String,
+        content: String,
+        dry_run: bool,
+    },
+    SetProperty {
+        note: String,
+        key: String,
+        value: JsonValue,
+        dry_run: bool,
+    },
+    RemoveProperty {
+        note: String,
+        key: String,
+        dry_run: bool,
+    },
+}
+
+impl WriteKind {
+    const fn method(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "create_note",
+            Self::Append { .. } => "append_note",
+            Self::Update { .. } => "update_note",
+            Self::SetProperty { .. } => "set_property",
+            Self::RemoveProperty { .. } => "remove_property",
+        }
+    }
+
+    fn params(&self) -> JsonValue {
+        match self {
+            Self::Create {
+                note,
+                content,
+                properties,
+                dry_run,
+            } => json!({
+                "note": note,
+                "content": content,
+                "properties": (!properties.is_empty()).then(|| JsonValue::Object(properties.clone())),
+                "dry_run": dry_run,
+            }),
+            Self::Append {
+                note,
+                content,
+                dry_run,
+            }
+            | Self::Update {
+                note,
+                content,
+                dry_run,
+            } => json!({"note": note, "content": content, "dry_run": dry_run}),
+            Self::SetProperty {
+                note,
+                key,
+                value,
+                dry_run,
+            } => json!({"note": note, "key": key, "value": value, "dry_run": dry_run}),
+            Self::RemoveProperty { note, key, dry_run } => {
+                json!({"note": note, "key": key, "dry_run": dry_run})
+            }
+        }
+    }
+
+    fn to_request(&self) -> AgentRequest {
+        let method = self.method().to_owned();
+        AgentRequest::new(method, self.params())
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "the write command parser keeps each command's arguments readable side by side"
+)]
+fn run_write(subcommand: &str, args: &[OsString]) -> anyhow::Result<()> {
+    let (parsed, kind) = match subcommand {
+        "property" => {
+            let Some(action) = args
+                .first()
+                .map(|value| value.to_string_lossy().into_owned())
+            else {
+                return Err(anyhow::Error::msg(property_usage()));
+            };
+            if action == "-h" || action == "--help" {
+                write_stdout(&usage())?;
+                return Ok(());
+            }
+            let command = format!("property {action}");
+            let parsed = parse_args(&args[1..], &command).map_err(anyhow::Error::msg)?;
+            if parsed.help {
+                write_stdout(&usage())?;
+                return Ok(());
+            }
+            match action.as_str() {
+                "set" => {
+                    if parsed.positionals.len() < 3 {
+                        return Err(anyhow::Error::msg(
+                            "`painit property set` needs a note, a key, and a value",
+                        ));
+                    }
+                    let note = parsed.positionals[0].clone();
+                    let key = parsed.positionals[1].clone();
+                    let raw = parsed.positionals[2..].join(" ");
+                    let value = parse_property_value(&raw);
+                    let dry_run = parsed.dry_run;
+                    (
+                        parsed,
+                        WriteKind::SetProperty {
+                            note,
+                            key,
+                            value,
+                            dry_run,
+                        },
+                    )
+                }
+                "remove" => {
+                    if parsed.positionals.len() != 2 {
+                        return Err(anyhow::Error::msg(
+                            "`painit property remove` needs a note and a key",
+                        ));
+                    }
+                    let note = parsed.positionals[0].clone();
+                    let key = parsed.positionals[1].clone();
+                    let dry_run = parsed.dry_run;
+                    (parsed, WriteKind::RemoveProperty { note, key, dry_run })
+                }
+                other => {
+                    return Err(anyhow::Error::msg(format!(
+                        "unknown property action `{other}`; use `set` or `remove`"
+                    )));
+                }
+            }
+        }
+        "create" => {
+            let parsed = parse_args(args, "create").map_err(anyhow::Error::msg)?;
+            if parsed.help {
+                write_stdout(&usage())?;
+                return Ok(());
+            }
+            let note = joined_positionals(&parsed.positionals, "note")?;
+            let mut properties = Map::new();
+            for raw in &parsed.properties {
+                let (key, value) = parse_property_pair(raw)?;
+                properties.insert(key, value);
+            }
+            let content = parsed.content.clone().unwrap_or_default();
+            let dry_run = parsed.dry_run;
+            (
+                parsed,
+                WriteKind::Create {
+                    note,
+                    content,
+                    properties,
+                    dry_run,
+                },
+            )
+        }
+        "append" | "update" => {
+            let parsed = parse_args(args, subcommand).map_err(anyhow::Error::msg)?;
+            if parsed.help {
+                write_stdout(&usage())?;
+                return Ok(());
+            }
+            let note = joined_positionals(&parsed.positionals, "note")?;
+            let content = parsed.content.clone().ok_or_else(|| {
+                anyhow::Error::msg(format!("`painit {subcommand}` needs --content <text>"))
+            })?;
+            let dry_run = parsed.dry_run;
+            if subcommand == "append" {
+                (
+                    parsed,
+                    WriteKind::Append {
+                        note,
+                        content,
+                        dry_run,
+                    },
+                )
+            } else {
+                (
+                    parsed,
+                    WriteKind::Update {
+                        note,
+                        content,
+                        dry_run,
+                    },
+                )
+            }
+        }
+        other => {
+            return Err(anyhow::Error::msg(format!(
+                "unknown write command `{other}`"
+            )));
+        }
+    };
+    let target = parsed
+        .vault
+        .as_deref()
+        .map_or_else(|| Ok(VaultTarget::default()), VaultTarget::from_argument)
+        .map_err(anyhow::Error::msg)?;
+    let response = target
+        .send(&kind.to_request())
+        .map_err(anyhow::Error::msg)?;
+    if !response.ok {
+        return Err(anyhow::Error::msg(response.error.unwrap_or_else(|| {
+            "the running painit refused the write".to_owned()
+        })));
+    }
+    let result = response.result.unwrap_or(JsonValue::Null);
+    if parsed.json {
+        let text = serde_json::to_string_pretty(&result)
+            .map_err(|error| anyhow::Error::msg(error.to_string()))?;
+        write_stdout(&format!("{text}\n"))?;
+    } else {
+        write_stdout(&render_write_human(&kind, &result))?;
+    }
+    Ok(())
+}
+
+fn parse_property_value(raw: &str) -> JsonValue {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return JsonValue::Null;
+    }
+    serde_json::from_str::<JsonValue>(trimmed).unwrap_or_else(|_| JsonValue::String(raw.to_owned()))
+}
+
+fn parse_property_pair(raw: &str) -> Result<(String, JsonValue), anyhow::Error> {
+    let (key, value) = raw
+        .split_once('=')
+        .ok_or_else(|| anyhow::Error::msg(format!("--property needs key=value, got `{raw}`")))?;
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(anyhow::Error::msg("--property needs a key"));
+    }
+    Ok((key.to_owned(), parse_property_value(value)))
+}
+
+fn render_write_human(kind: &WriteKind, result: &JsonValue) -> String {
+    let path = result["path"].as_str().unwrap_or("");
+    let dry_run = result["dry_run"].as_bool().unwrap_or(false);
+    let changed = result["changed"].as_bool().unwrap_or(false);
+    let snapshot = result["snapshot"].as_bool().unwrap_or(false);
+    let key = result["key"]
+        .as_str()
+        .or(match kind {
+            WriteKind::SetProperty { key, .. } | WriteKind::RemoveProperty { key, .. } => {
+                Some(key.as_str())
+            }
+            _ => None,
+        })
+        .unwrap_or("");
+    let mut out = String::new();
+    if changed {
+        let verb = match kind {
+            WriteKind::Create { .. } => ("create", "Created"),
+            WriteKind::Append { .. } => ("append to", "Appended to"),
+            WriteKind::Update { .. } => ("update", "Updated"),
+            WriteKind::SetProperty { .. } => ("set", "Set"),
+            WriteKind::RemoveProperty { .. } => ("remove", "Removed"),
+        };
+        match kind {
+            WriteKind::SetProperty { .. } => {
+                if dry_run {
+                    let _ = writeln!(out, "Would set {key} on {path}");
+                } else {
+                    let _ = writeln!(out, "Set {key} on {path}");
+                }
+            }
+            WriteKind::RemoveProperty { .. } => {
+                if dry_run {
+                    let _ = writeln!(out, "Would remove {key} from {path}");
+                } else {
+                    let _ = writeln!(out, "Removed {key} from {path}");
+                }
+            }
+            _ => {
+                if dry_run {
+                    let _ = writeln!(out, "Would {} {path}", verb.0);
+                } else {
+                    let _ = writeln!(out, "{} {path}", verb.1);
+                }
+            }
+        }
+    } else {
+        match kind {
+            WriteKind::SetProperty { .. } | WriteKind::RemoveProperty { .. } => {
+                let _ = writeln!(out, "{key} unchanged on {path}");
+            }
+            _ => {
+                let _ = writeln!(out, "No change to {path}");
+            }
+        }
+    }
+    if snapshot {
+        out.push_str("Saved the earlier text to local history\n");
+    }
+    if dry_run && let Some(preview) = result["preview"].as_str() {
+        out.push_str("Preview:\n");
+        out.push_str(preview);
+        if !preview.ends_with('\n') {
+            out.push('\n');
+        }
+    }
+    out
 }
 
 #[allow(
@@ -507,6 +848,14 @@ pub(crate) fn usage() -> String {
          \u{20} painit frontmatter [options] <note>    typed frontmatter and properties\n\
          \u{20} painit bases list [options]            list .base files in the open vault\n\
          \u{20} painit bases query [options] <base>    run a view of a .base file\n\
+         \u{20} painit create [options] <note>         create a note (opt-in per vault)\n\
+         \u{20} painit append [options] <note>         append text to a note (opt-in per vault)\n\
+         \u{20} painit update [options] <note>         replace a note's text (opt-in per vault)\n\
+         \u{20} painit property set [options] <note> <key> <value>\n\
+         \u{20}                                          set a frontmatter property (opt-in per vault)\n\
+         \u{20} painit property remove [options] <note> <key>\n\
+         \u{20}                                          remove a frontmatter property (opt-in per vault)\n\
+         \u{20} painit capture [options] <text>        create a note from text\n\
          \u{20} painit mcp [options]                   MCP server on stdio for AI agents\n\
          \n\
          These commands talk to the painit window that is already running and use its live\n\
@@ -520,6 +869,9 @@ pub(crate) fn usage() -> String {
          \u{20} --limit <n>           search: maximum hits, default 50, 0 for unlimited\n\
          \u{20} --case-sensitive      search: match case\n\
          \u{20} --view <name|index>   bases query: view name or zero-based index\n\
+         \u{20} --content <text>      create, append, update: note text\n\
+         \u{20} --property <key=value> create: set a frontmatter property (repeatable)\n\
+         \u{20} --dry-run             write commands: report the change without writing\n\
          \u{20} -h, --help            print this help\n",
         args_version()
     )
@@ -535,9 +887,19 @@ fn bases_usage() -> String {
         .to_owned()
 }
 
+fn property_usage() -> String {
+    "usage: painit property set [options] <note> <key> <value>\n\
+     \u{20}      painit property remove [options] <note> <key>\n"
+        .to_owned()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{QueryKind, VaultTarget, parse_args, render_human};
+    use super::{
+        QueryKind, VaultTarget, WriteKind, parse_args, parse_property_pair, parse_property_value,
+        render_human, render_write_human,
+    };
+    use serde_json::Map;
     use serde_json::json;
 
     fn os(values: &[&str]) -> Vec<std::ffi::OsString> {
@@ -609,5 +971,107 @@ mod tests {
         );
         assert!(text.contains("A.md"));
         assert!(text.contains("3: needle"));
+    }
+
+    #[test]
+    fn write_flags_build_requests() {
+        let parsed = parse_args(
+            &os(&[
+                "--content",
+                "hello",
+                "--property",
+                "status=draft",
+                "--property=count=3",
+                "--dry-run",
+                "Note",
+            ]),
+            "create",
+        )
+        .expect("parses");
+        assert_eq!(parsed.positionals, ["Note"]);
+        assert_eq!(parsed.content.as_deref(), Some("hello"));
+        assert_eq!(parsed.properties, ["status=draft", "count=3"]);
+        assert!(parsed.dry_run);
+        let mut properties = Map::new();
+        for raw in &parsed.properties {
+            let (key, value) = parse_property_pair(raw).expect("pair");
+            properties.insert(key, value);
+        }
+        let kind = WriteKind::Create {
+            note: parsed.positionals.join(" "),
+            content: parsed.content.clone().unwrap_or_default(),
+            properties,
+            dry_run: parsed.dry_run,
+        };
+        let request = kind.to_request();
+        assert_eq!(request.method, "create_note");
+        assert_eq!(request.params["note"], "Note");
+        assert_eq!(request.params["content"], "hello");
+        assert_eq!(request.params["properties"]["status"], "draft");
+        assert_eq!(request.params["properties"]["count"], 3);
+        assert_eq!(request.params["dry_run"], true);
+
+        let append =
+            parse_args(&os(&["--content=more", "--dry-run", "A"]), "append").expect("parses");
+        assert_eq!(append.content.as_deref(), Some("more"));
+        assert!(append.dry_run);
+        let update = parse_args(&os(&["--content", "", "A"]), "update");
+        assert_eq!(update.expect("parses").content.as_deref(), Some(""));
+        let property =
+            parse_args(&os(&["--dry-run", "A", "status", "done"]), "property set").expect("parses");
+        assert_eq!(property.positionals, ["A", "status", "done"]);
+        assert!(property.dry_run);
+    }
+
+    #[test]
+    fn property_values_prefer_json_and_fall_back_to_text() {
+        assert_eq!(parse_property_value("draft"), json!("draft"));
+        assert_eq!(parse_property_value("3"), json!(3));
+        assert_eq!(parse_property_value("true"), json!(true));
+        assert_eq!(parse_property_value("[\"a\",\"b\"]"), json!(["a", "b"]));
+        assert_eq!(parse_property_value(""), json!(null));
+        assert!(parse_property_pair("status=draft").is_ok());
+        assert!(parse_property_pair("nope").is_err());
+        assert!(parse_property_pair("=draft").is_err());
+    }
+
+    #[test]
+    fn human_write_output_names_the_change_and_preview() {
+        let kind = WriteKind::Update {
+            note: "A".into(),
+            content: "new".into(),
+            dry_run: true,
+        };
+        let text = render_write_human(
+            &kind,
+            &json!({
+                "path": "A.md",
+                "dry_run": true,
+                "changed": true,
+                "snapshot": false,
+                "preview": "new",
+            }),
+        );
+        assert!(text.contains("Would update A.md"));
+        assert!(text.contains("Preview:\nnew\n"));
+
+        let kind = WriteKind::SetProperty {
+            note: "A".into(),
+            key: "status".into(),
+            value: json!("done"),
+            dry_run: false,
+        };
+        let text = render_write_human(
+            &kind,
+            &json!({
+                "path": "A.md",
+                "key": "status",
+                "dry_run": false,
+                "changed": true,
+                "snapshot": true,
+            }),
+        );
+        assert!(text.contains("Set status on A.md"));
+        assert!(text.contains("local history"));
     }
 }

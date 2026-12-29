@@ -234,6 +234,15 @@ pub struct AppConfig {
         skip_serializing_if = "Option::is_none"
     )]
     pub cli_enabled: Option<bool>,
+    /// Whether local CLI and MCP tools may change notes in this vault.
+    ///
+    /// Absent means off: writes are opt-in per vault.
+    #[serde(
+        default,
+        rename = "cliWriteEnabled",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cli_write_enabled: Option<bool>,
     // Files and links
     /// Whether deleting a file asks for confirmation.
     #[serde(
@@ -363,6 +372,12 @@ impl AppConfig {
             Some(false) => false,
             Some(true) | None => true,
         }
+    }
+
+    /// Whether local CLI and MCP writes are enabled, defaulting to off.
+    #[must_use]
+    pub const fn cli_write_access_enabled(&self) -> bool {
+        matches!(self.cli_write_enabled, Some(true))
     }
 
     /// Whether spellcheck is on in the editor, defaulting to on.
@@ -715,6 +730,19 @@ mod tests {
         );
         let on: AppConfig = parse_config(r#"{"cliEnabled":true}"#).unwrap();
         assert!(on.cli_access_enabled());
+    }
+
+    #[test]
+    fn cli_writes_default_off_and_read_cli_write_enabled() {
+        assert!(!AppConfig::default().cli_write_access_enabled());
+        let on: AppConfig = parse_config(r#"{"cliWriteEnabled":true}"#).unwrap();
+        assert!(on.cli_write_access_enabled());
+        assert_eq!(
+            serde_json::to_value(&on).unwrap(),
+            serde_json::json!({"cliWriteEnabled": true})
+        );
+        let off: AppConfig = parse_config(r#"{"cliWriteEnabled":false}"#).unwrap();
+        assert!(!off.cli_write_access_enabled());
     }
 
     #[test]

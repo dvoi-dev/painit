@@ -7,6 +7,7 @@
 
 pub(crate) mod agent;
 pub(crate) mod args;
+pub(crate) mod capture;
 #[cfg(unix)]
 pub(crate) mod instance;
 pub(crate) mod mcp;

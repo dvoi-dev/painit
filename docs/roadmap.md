@@ -6,11 +6,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - Manual check of IME, HiDPI, and clean shutdown on Wayland and X11
 
-## Agent Access and Automation
-
-- Write-capable CLI and MCP tools for creating, appending to, and updating notes and properties, with per-vault opt-in, dry-run, path checks, and local-history snapshots
-- Quick capture through `painit://new?text=...` and matching CLI actions that create a note from text
-
 ## Vault-Wide Refactoring
 
 These share one preview, conflict, and undo pipeline.
@@ -65,7 +60,7 @@ These share one preview, conflict, and undo pipeline.
 ## Suggested Order & Dependencies
 
 1. **Linux Release & Stability:** Wayland/X11 manual check (owner).
-2. **Non-UI features:** command catalog gaps that add no surface, vault-wide refactoring, agent access and automation, snippet packs, plugin development, and backup and export.
+2. **Non-UI features:** command catalog gaps that add no surface, vault-wide refactoring, snippet packs, plugin development, and backup and export.
 3. **Accessibility:** keyboard focus and screen reader support, before new UI surfaces land.
 4. **UI features:** tab switcher and debug info, daily-note calendar, PDF annotations, and the Bases chart view.
 5. **Localized interface:** German first, once the strings of the features above exist.

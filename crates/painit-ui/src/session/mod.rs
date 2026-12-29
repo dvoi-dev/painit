@@ -31,6 +31,7 @@ use crate::backend::{
     ThemeDefinition, UiBackend, VaultSettings, VaultTheme,
 };
 
+mod agent_write;
 mod attachments;
 mod composer;
 mod diagnostics;
@@ -53,6 +54,7 @@ pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
 
+pub use agent_write::AgentWrite;
 pub use composer::Extraction;
 pub use diagnostics::compute_vault_diagnostics;
 pub use replace::{ReplaceOutcome, VaultReplaceJob, VaultReplaceReport, VaultReplaceScope};

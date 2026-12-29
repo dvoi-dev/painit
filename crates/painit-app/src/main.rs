@@ -41,6 +41,11 @@ fn main() -> ExitCode {
 )]
 fn run() -> anyhow::Result<()> {
     let raw_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let raw_args = match cli::capture::rewrite(&raw_args).map_err(anyhow::Error::msg)? {
+        cli::capture::CaptureArgs::NotCapture => raw_args,
+        cli::capture::CaptureArgs::Done => return Ok(()),
+        cli::capture::CaptureArgs::Launch(args) => args,
+    };
     if let Some(result) = cli::agent::run_subcommand(&raw_args) {
         return result;
     }

@@ -15,6 +15,10 @@ snapshot is written only when the configured interval has elapsed since the
 latest snapshot of that file. Snapshots older than the configured history
 length are pruned automatically.
 
+Local CLI and MCP writes (`append`, `update`, `property set`, and `property
+remove`, when enabled for the vault) always snapshot the earlier text first,
+regardless of the snapshot interval.
+
 Only Markdown notes and canvases have local history.
 
 ## Settings

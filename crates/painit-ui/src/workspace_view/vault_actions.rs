@@ -28,15 +28,35 @@ impl WorkspaceView {
         queue: &crate::agent::AgentQueue,
         cx: &mut Context<Self>,
     ) -> usize {
-        crate::agent::drain_with_background(queue, &mut self.session, |query| {
-            let worker = query.clone();
-            let task = cx.background_spawn(async move { worker.answer() });
-            cx.spawn(async move |_this, _cx| {
-                let response = task.await;
-                query.reply(response);
-            })
-            .detach();
-        })
+        let outcome =
+            crate::agent::drain_with_background_and_changes(queue, &mut self.session, |query| {
+                let worker = query.clone();
+                let task = cx.background_spawn(async move { worker.answer() });
+                cx.spawn(async move |_this, _cx| {
+                    let response = task.await;
+                    query.reply(response);
+                })
+                .detach();
+            });
+        if !outcome.changed_paths.is_empty() {
+            let mut reload_active = false;
+            for path in &outcome.changed_paths {
+                if let Ok(note_path) = painit_core::NotePath::parse(path) {
+                    let note = painit_core::NoteId::from_path(&note_path);
+                    self.preview_cache.remove(&note);
+                    if self.session.active_note() == Some(&note) {
+                        reload_active = true;
+                    }
+                }
+            }
+            if reload_active {
+                self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+            }
+            self.sync_file_selection();
+            self.sync_workspace_windows_from_session(cx);
+            self.schedule_index_cache_flush(cx);
+        }
+        outcome.handled
     }
 
     /// The note editor's auto-pair toggles from `app.json`, defaulting to on.

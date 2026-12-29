@@ -7,7 +7,9 @@
 //!   way a wikilink names it, `.md` implied) or `path` (vault-relative, the
 //!   extension included); `action=daily` opens today's daily note instead;
 //! - `new` - `vault`, the note as `name`/`file` or `path`, `content`, and the
-//!   flags `silent`, `append`, `prepend` and `overwrite`;
+//!   flags `silent`, `append`, `prepend` and `overwrite`. `text` is quick
+//!   capture: it becomes the note body and, when no name or path is given,
+//!   names a new note after its first line, avoiding existing files;
 //! - `search` - `vault` and `query`;
 //!
 //! A `vault` naming another vault is refused by the window rather than
@@ -51,6 +53,8 @@ pub enum Uri {
         path: Option<String>,
         /// Initial note content.
         content: Option<String>,
+        /// Quick-capture text, used as content and as the name when none is given.
+        text: Option<String>,
         /// How an existing note is treated.
         flags: NewFlags,
     },
@@ -168,11 +172,17 @@ pub fn parse(uri: &str) -> Result<Uri, String> {
             if flag("overwrite") {
                 flags.insert(NewFlags::OVERWRITE);
             }
+            let content = get("content");
+            let text = get("text");
+            if content.is_some() && text.is_some() {
+                return Err("the new URI takes `content` or `text`, not both".to_owned());
+            }
             Uri::New {
                 vault: get("vault"),
                 name: get("name").or_else(|| get("file")),
                 path: get("path"),
-                content: get("content"),
+                content,
+                text,
                 flags,
             }
         }
@@ -305,15 +315,21 @@ pub fn apply(vault: &Path, vault_name: &str, raw: &str) -> Result<Option<Startup
             name,
             path,
             content,
+            text,
             flags,
             ..
         } => {
-            let relative = path
-                .or_else(|| name.map(note_file_name))
-                .ok_or_else(|| "the new URI names no note".to_owned())?;
+            let body = content.or_else(|| text.clone()).unwrap_or_default();
+            let relative = match (path, name, text) {
+                (Some(path), _, _) => path,
+                (None, Some(name), _) => note_file_name(name),
+                (None, None, Some(text)) => quick_capture_note(vault, &text)?.as_str().to_owned(),
+                (None, None, None) => {
+                    return Err("the new URI names no note".to_owned());
+                }
+            };
             let note = writable_note(&relative)?;
-            let content = content.unwrap_or_default();
-            if let Some(edit) = write_new_note(vault, &note, content, flags)? {
+            if let Some(edit) = write_new_note(vault, &note, body, flags)? {
                 let open = (!flags.silent()).then(|| note.as_str().to_owned());
                 return Ok(Some(
                     StartupRequest::new(Some(vault.to_path_buf()), open, None).with_edit(edit),
@@ -354,6 +370,121 @@ fn note_file_name(name: String) -> String {
         name
     } else {
         format!("{name}.md")
+    }
+}
+
+/// Characters kept from the first line of captured text for the note name.
+const CAPTURE_NAME_LIMIT: usize = 60;
+
+/// Derives a fresh vault-relative note path for quick-capture `text`.
+///
+/// The name comes from the first non-empty line, cleaned of Markdown markers
+/// and filename-reserved characters. An existing file gets a numbered suffix
+/// so capture never changes a note that is already there.
+fn quick_capture_note(vault: &Path, text: &str) -> Result<NotePath, String> {
+    let base = capture_title(text);
+    for suffix in 1_u32..=1000 {
+        let candidate = if suffix == 1 {
+            format!("{base}.md")
+        } else {
+            format!("{base} {suffix}.md")
+        };
+        let note = writable_note(&candidate)?;
+        if std::fs::symlink_metadata(vault.join(note.as_str())).is_err() {
+            return Ok(note);
+        }
+    }
+    Err(format!("could not find a free note name for `{base}`"))
+}
+
+/// A filename stem from captured text, or `Capture` when nothing usable is left.
+fn capture_title(text: &str) -> String {
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    let line = strip_leading_markup(line);
+    let mut out = String::new();
+    let mut pending_space = false;
+    let mut count = 0_usize;
+    for character in line.chars() {
+        if count >= CAPTURE_NAME_LIMIT {
+            break;
+        }
+        let replaced = character.is_control()
+            || character.is_whitespace()
+            || matches!(
+                character,
+                '<' | '>' | ':' | '"' | '|' | '?' | '*' | '/' | '\\'
+            );
+        if replaced {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            count = count.saturating_add(1);
+            pending_space = false;
+        }
+        out.push(character);
+        count = count.saturating_add(1);
+    }
+    let cleaned = out
+        .trim()
+        .trim_start_matches('.')
+        .trim_end_matches(['.', ' ']);
+    if cleaned.is_empty() {
+        return "Capture".to_owned();
+    }
+    if painit_core::is_valid_file_name(cleaned) {
+        truncate_name(cleaned)
+    } else {
+        let fallback = format!("Capture {cleaned}");
+        if painit_core::is_valid_file_name(&fallback) {
+            truncate_name(&fallback)
+        } else {
+            "Capture".to_owned()
+        }
+    }
+}
+
+fn truncate_name(name: &str) -> String {
+    let mut out: String = name.chars().take(CAPTURE_NAME_LIMIT).collect();
+    while out.ends_with(['.', ' ']) {
+        let _popped = out.pop();
+    }
+    if out.is_empty() {
+        "Capture".to_owned()
+    } else {
+        out
+    }
+}
+
+fn strip_leading_markup(line: &str) -> &str {
+    let mut rest = line.trim();
+    loop {
+        let stripped = rest.trim_start_matches('#');
+        if stripped.len() != rest.len() && stripped.starts_with(' ') {
+            rest = stripped.trim_start();
+            continue;
+        }
+        if let Some(next) = rest
+            .strip_prefix("- ")
+            .or_else(|| rest.strip_prefix("* "))
+            .or_else(|| rest.strip_prefix("+ "))
+        {
+            rest = next.trim_start();
+            continue;
+        }
+        if let Some((prefix, next)) = rest.split_once(". ")
+            && !prefix.is_empty()
+            && prefix.chars().all(|character| character.is_ascii_digit())
+        {
+            rest = next.trim_start();
+            continue;
+        }
+        return rest;
     }
 }
 
@@ -413,7 +544,7 @@ fn write_new_note(
 
 #[cfg(test)]
 mod tests {
-    use super::{NewFlags, Uri, names_vault, open_url, parse, writable_note};
+    use super::{NewFlags, Uri, apply, capture_title, names_vault, open_url, parse, writable_note};
 
     #[test]
     fn open_accepts_both_schemes_and_a_vault_name() {
@@ -457,6 +588,7 @@ mod tests {
         let Uri::New {
             name,
             content,
+            text,
             flags,
             ..
         } = uri
@@ -465,6 +597,7 @@ mod tests {
         };
         assert_eq!(name.as_deref(), Some("Note"));
         assert_eq!(content.as_deref(), Some("hi there"));
+        assert_eq!(text, None);
         assert_eq!(
             (
                 flags.silent(),
@@ -475,6 +608,75 @@ mod tests {
             (true, false, false, true)
         );
         assert!(!NewFlags::default().silent());
+    }
+
+    #[test]
+    fn quick_capture_parses_text_and_refuses_content_with_text() {
+        let uri = parse("painit://new?text=Buy%20milk").expect("parses");
+        let Uri::New {
+            name,
+            path,
+            content,
+            text,
+            ..
+        } = uri
+        else {
+            unreachable!("expected new");
+        };
+        assert_eq!(name, None);
+        assert_eq!(path, None);
+        assert_eq!(content, None);
+        assert_eq!(text.as_deref(), Some("Buy milk"));
+        assert!(parse("painit://new?text=one&content=two").is_err());
+    }
+
+    #[test]
+    fn quick_capture_creates_a_named_note_and_avoids_collisions() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let request = apply(&vault, "Notes", "painit://new?text=Buy%20milk%0Aand%20eggs")
+            .expect("resolves")
+            .expect("a request");
+        assert_eq!(request.note.as_deref(), Some("Buy milk.md"));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Buy milk.md")).expect("written"),
+            "Buy milk\nand eggs"
+        );
+        let request =
+            apply(&vault, "Notes", "painit://new?text=Buy%20milk&silent").expect("resolves");
+        assert!(request.is_none());
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Buy milk 2.md")).expect("written"),
+            "Buy milk"
+        );
+    }
+
+    #[test]
+    fn quick_capture_with_a_name_keeps_the_text_as_the_body() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let request = apply(&vault, "Notes", "painit://new?name=Inbox&text=Call%20mom")
+            .expect("resolves")
+            .expect("a request");
+        assert_eq!(request.note.as_deref(), Some("Inbox.md"));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("Inbox.md")).expect("written"),
+            "Call mom"
+        );
+    }
+
+    #[test]
+    fn capture_titles_clean_markdown_and_reserved_characters() {
+        assert_eq!(capture_title("# Buy milk\nmore text"), "Buy milk");
+        assert_eq!(capture_title("  - Call mom  "), "Call mom");
+        assert_eq!(capture_title("1. First task"), "First task");
+        assert_eq!(capture_title("a/b: c?"), "a b c");
+        assert_eq!(capture_title("..."), "Capture");
+        assert_eq!(capture_title(".hidden"), "hidden");
+        assert_eq!(capture_title("CON"), "Capture CON");
+        assert_eq!(capture_title("   \n\n"), "Capture");
     }
 
     #[test]
