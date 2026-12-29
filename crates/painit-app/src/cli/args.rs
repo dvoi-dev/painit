@@ -265,6 +265,8 @@ pub fn usage() -> String {
     );
     out.push('\n');
     out.push_str(&super::agent::usage());
+    out.push('\n');
+    out.push_str(&super::vault_archive::usage());
     out
 }
 
@@ -321,6 +323,14 @@ mod tests {
         let help = usage();
         for flag in super::FLAGS {
             assert!(help.contains(flag.name), "{} missing", flag.name);
+        }
+    }
+
+    #[test]
+    fn help_lists_the_offline_archive_commands() {
+        let help = usage();
+        for command in ["painit backup", "painit restore", "painit export-html"] {
+            assert!(help.contains(command), "{command} missing");
         }
     }
 }

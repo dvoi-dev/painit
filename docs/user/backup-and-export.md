@@ -18,6 +18,10 @@ outside the vault folder, so a backup can never include an earlier archive.
 It is written to a temporary file and moved into place when complete, so an
 interrupted backup never replaces an existing archive.
 
+Backups use plain ZIP32 without ZIP64: one file may be at most 1 GiB, the
+archive at most 4 GiB, and at most 65,535 entries. Larger vaults are refused
+with an error rather than truncated.
+
 ## Restore a backup
 
 Run **Vault: Restore from backup...** (`painit:restore-backup`). The dialog

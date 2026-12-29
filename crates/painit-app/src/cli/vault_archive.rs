@@ -162,6 +162,26 @@ fn count_label(count: usize, singular: &'static str, plural: &'static str) -> St
     format!("{count} {}", if count == 1 { singular } else { plural })
 }
 
+/// The top-level help block for the offline vault archive commands.
+pub(crate) fn usage() -> String {
+    format!(
+        "{} archive commands (offline, no running window needed):\n\
+         \n\
+         \u{20} painit backup [options] <archive.zip>     back up the vault to a ZIP file outside it\n\
+         \u{20} painit restore <archive.zip> <folder>      restore a backup into a missing or empty folder\n\
+         \u{20} painit export-html [options] <folder>     export the whole vault as static HTML pages\n\
+         \n\
+         backup and export-html take --vault <folder>; without it they use PAINIT_VAULT, and\n\
+         otherwise the current folder. Each command prints a one-line summary. Run a command\n\
+         with --help for its options.\n",
+        args_version()
+    )
+}
+
+fn args_version() -> String {
+    format!("painit {}", env!("PAINIT_VERSION"))
+}
+
 fn backup_usage() -> String {
     "painit vault backup\n\
      \n\
