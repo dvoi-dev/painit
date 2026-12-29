@@ -37,6 +37,7 @@ impl WorkspaceView {
             SidebarTab::Search => self.render_search(cx),
             SidebarTab::Tags => self.render_tags(cx),
             SidebarTab::Bookmarks => self.render_bookmarks(cx),
+            SidebarTab::Calendar => self.render_calendar(cx),
         };
         sidebar
             .child(content)

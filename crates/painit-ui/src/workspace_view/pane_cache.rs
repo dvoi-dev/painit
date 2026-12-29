@@ -1,5 +1,7 @@
 //! Cached contents of the sidebar panes and the keys that make them stale.
 
+use std::collections::BTreeSet;
+
 use super::{
     Backlink, CanvasBacklink, ExternalKind, FileSortOrder, FootnoteSummary, HashMap, MentionMatch,
     MentionSection, NoteId, NotePath, OnOff, OutlineEntry, PaletteEntry, PaletteMode,
@@ -104,6 +106,24 @@ pub(super) struct TagsCache {
     pub(super) tree: Vec<TagNode>,
 }
 
+/// The Calendar pane's month and the index state it was read for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct CalendarCacheKey {
+    pub(super) index: IndexCacheKey,
+    pub(super) year: i16,
+    pub(super) month: i8,
+    pub(super) format: String,
+    pub(super) folder: String,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct CalendarCache {
+    pub(super) key: Option<CalendarCacheKey>,
+    pub(super) grid: Option<painit_core::periodic::MonthGrid>,
+    /// Dates whose daily note exists, as `(year, month, day)`.
+    pub(super) existing: BTreeSet<(i16, i8, i8)>,
+}
+
 /// File times by note, and the index state they were read for.
 pub(super) type BacklinkTimes = (Option<IndexCacheKey>, HashMap<NoteId, (u64, u64)>);
 
@@ -153,6 +173,7 @@ pub(super) struct SidebarCache {
     pub(super) file_tree: FileTreeCache,
     pub(super) search: SearchCache,
     pub(super) tags: TagsCache,
+    pub(super) calendar: CalendarCache,
     pub(super) backlinks: BacklinkCache,
     pub(super) mentions: MentionCache,
     pub(super) footnotes: FootnoteCache,

@@ -226,7 +226,7 @@ impl WorkspaceView {
             SettingsTab::CommandPalette => self.render_command_palette_plugin_settings(cx),
             SettingsTab::QuickSwitcher => self.render_quick_switcher_plugin_settings(cx),
             SettingsTab::Canvas => self.render_canvas_plugin_settings(cx),
-            SettingsTab::DailyNotes => self.render_text_settings(&SettingText::DAILY, cx),
+            SettingsTab::DailyNotes => self.render_daily_notes_settings(cx),
             SettingsTab::Templates => self.render_text_settings(&SettingText::TEMPLATES, cx),
             SettingsTab::UniqueNotes => self.render_text_settings(&SettingText::UNIQUE, cx),
             SettingsTab::FileRecovery => self.render_recovery_settings(cx),

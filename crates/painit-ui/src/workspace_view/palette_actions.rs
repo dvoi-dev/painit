@@ -425,8 +425,28 @@ impl WorkspaceView {
                 self.open_workspaces_modal(cx);
             }
             CoreCommand::DailyNote => self.open_daily_note(0, cx),
-            CoreCommand::DailyPrevious => self.open_daily_step(DailyStep::Previous, cx),
-            CoreCommand::DailyNext => self.open_daily_step(DailyStep::Next, cx),
+            CoreCommand::DailyPrevious => self.open_daily_step(PeriodStep::Previous, cx),
+            CoreCommand::DailyNext => self.open_daily_step(PeriodStep::Next, cx),
+            CoreCommand::WeeklyNote => self.open_periodic_today(Period::Weekly, cx),
+            CoreCommand::WeeklyPrevious => {
+                self.open_periodic_step(Period::Weekly, PeriodStep::Previous, cx);
+            }
+            CoreCommand::WeeklyNext => {
+                self.open_periodic_step(Period::Weekly, PeriodStep::Next, cx);
+            }
+            CoreCommand::MonthlyNote => self.open_periodic_today(Period::Monthly, cx),
+            CoreCommand::MonthlyPrevious => {
+                self.open_periodic_step(Period::Monthly, PeriodStep::Previous, cx);
+            }
+            CoreCommand::MonthlyNext => {
+                self.open_periodic_step(Period::Monthly, PeriodStep::Next, cx);
+            }
+            CoreCommand::ShowCalendar => {
+                self.left_visible = true;
+                self.sidebar_tab = SidebarTab::Calendar;
+                self.pending_focus = Some(FocusTarget::Workspace);
+                cx.notify();
+            }
             CoreCommand::RandomNote => self.open_random_note(cx),
             CoreCommand::UniqueNote => self.create_unique_note(cx),
             CoreCommand::FileRecovery => self.open_recovery(cx),

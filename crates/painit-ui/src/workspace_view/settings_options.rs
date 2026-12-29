@@ -517,6 +517,12 @@ pub(super) enum SettingText {
     DailyFormat,
     DailyFolder,
     DailyTemplate,
+    WeeklyFormat,
+    WeeklyFolder,
+    WeeklyTemplate,
+    MonthlyFormat,
+    MonthlyFolder,
+    MonthlyTemplate,
     TemplatesFolder,
     TemplatesDateFormat,
     TemplatesTimeFormat,
@@ -530,6 +536,13 @@ pub(super) enum SettingText {
 
 impl SettingText {
     pub(super) const DAILY: [Self; 3] = [Self::DailyFormat, Self::DailyFolder, Self::DailyTemplate];
+    pub(super) const WEEKLY: [Self; 3] =
+        [Self::WeeklyFormat, Self::WeeklyFolder, Self::WeeklyTemplate];
+    pub(super) const MONTHLY: [Self; 3] = [
+        Self::MonthlyFormat,
+        Self::MonthlyFolder,
+        Self::MonthlyTemplate,
+    ];
     pub(super) const TEMPLATES: [Self; 3] = [
         Self::TemplatesFolder,
         Self::TemplatesDateFormat,
@@ -541,11 +554,17 @@ impl SettingText {
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::DailyFormat | Self::TemplatesDateFormat => "Date format",
+            Self::WeeklyFormat => "Weekly date format",
+            Self::MonthlyFormat => "Monthly date format",
             Self::TemplatesFolder => "Template folder location",
             Self::TemplatesTimeFormat => "Time format",
             Self::DailyFolder | Self::UniqueFolder => "New file location",
+            Self::WeeklyFolder => "Weekly note folder",
+            Self::MonthlyFolder => "Monthly note folder",
             Self::UniqueFormat => "Unique prefix format",
             Self::DailyTemplate | Self::UniqueTemplate => "Template file location",
+            Self::WeeklyTemplate => "Weekly note template",
+            Self::MonthlyTemplate => "Monthly note template",
             Self::NewNoteFolder => "New note folder",
             Self::AttachmentFolder => "Attachment folder",
             Self::AccentColor => "Accent color",
@@ -557,6 +576,30 @@ impl SettingText {
             Self::DailyFormat => settings.daily_notes().format().to_owned(),
             Self::DailyFolder => settings.daily_notes().folder().to_owned(),
             Self::DailyTemplate => settings.daily_notes().template().to_owned(),
+            Self::WeeklyFormat => settings
+                .daily_notes()
+                .periodic_format(Period::Weekly)
+                .to_owned(),
+            Self::WeeklyFolder => settings
+                .daily_notes()
+                .periodic_folder(Period::Weekly)
+                .to_owned(),
+            Self::WeeklyTemplate => settings
+                .daily_notes()
+                .periodic_template(Period::Weekly)
+                .to_owned(),
+            Self::MonthlyFormat => settings
+                .daily_notes()
+                .periodic_format(Period::Monthly)
+                .to_owned(),
+            Self::MonthlyFolder => settings
+                .daily_notes()
+                .periodic_folder(Period::Monthly)
+                .to_owned(),
+            Self::MonthlyTemplate => settings
+                .daily_notes()
+                .periodic_template(Period::Monthly)
+                .to_owned(),
             Self::TemplatesFolder => settings.templates().folder().to_owned(),
             Self::TemplatesDateFormat => settings.templates().date_format().to_owned(),
             Self::TemplatesTimeFormat => settings.templates().time_format().to_owned(),
@@ -592,6 +635,54 @@ impl SettingText {
             Self::DailyTemplate => {
                 let mut config = settings.daily_notes();
                 config.template = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::WeeklyFormat => {
+                let mut config = settings.daily_notes();
+                config
+                    .weekly
+                    .get_or_insert_with(painit_core::settings::PeriodicNoteConfig::default)
+                    .format = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::WeeklyFolder => {
+                let mut config = settings.daily_notes();
+                config
+                    .weekly
+                    .get_or_insert_with(painit_core::settings::PeriodicNoteConfig::default)
+                    .folder = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::WeeklyTemplate => {
+                let mut config = settings.daily_notes();
+                config
+                    .weekly
+                    .get_or_insert_with(painit_core::settings::PeriodicNoteConfig::default)
+                    .template = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::MonthlyFormat => {
+                let mut config = settings.daily_notes();
+                config
+                    .monthly
+                    .get_or_insert_with(painit_core::settings::PeriodicNoteConfig::default)
+                    .format = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::MonthlyFolder => {
+                let mut config = settings.daily_notes();
+                config
+                    .monthly
+                    .get_or_insert_with(painit_core::settings::PeriodicNoteConfig::default)
+                    .folder = Some(value);
+                settings.daily_notes = Some(config);
+            }
+            Self::MonthlyTemplate => {
+                let mut config = settings.daily_notes();
+                config
+                    .monthly
+                    .get_or_insert_with(painit_core::settings::PeriodicNoteConfig::default)
+                    .template = Some(value);
                 settings.daily_notes = Some(config);
             }
             Self::TemplatesFolder => {

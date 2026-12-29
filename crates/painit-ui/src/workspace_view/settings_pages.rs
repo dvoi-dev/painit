@@ -667,6 +667,16 @@ impl WorkspaceView {
         fields: &[SettingText],
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        self.render_text_settings_card("Configuration", None, fields, cx)
+    }
+
+    pub(super) fn render_text_settings_card(
+        &self,
+        title: &str,
+        subtitle: Option<&str>,
+        fields: &[SettingText],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(settings) = self.session.vault_settings() else {
             return self.settings_empty_state(IconName::Folder, "Open a vault to change settings");
         };
@@ -682,7 +692,38 @@ impl WorkspaceView {
                 )
             })
             .collect();
-        self.settings_card(Some(("Configuration", None, None)), rows)
+        self.settings_card(Some((title, subtitle, None)), rows)
+    }
+
+    pub(super) fn render_daily_notes_settings(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.session.vault_settings().is_none() {
+            return self.settings_empty_state(IconName::Folder, "Open a vault to change settings");
+        }
+        div()
+            .w_full()
+            .min_w(px(0.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(self.render_text_settings_card(
+                "Daily notes",
+                Some("Folder, format, and template for daily notes"),
+                &SettingText::DAILY,
+                cx,
+            ))
+            .child(self.render_text_settings_card(
+                "Weekly notes",
+                Some("Folder, format, and template for weekly periodic notes"),
+                &SettingText::WEEKLY,
+                cx,
+            ))
+            .child(self.render_text_settings_card(
+                "Monthly notes",
+                Some("Folder, format, and template for monthly periodic notes"),
+                &SettingText::MONTHLY,
+                cx,
+            ))
+            .into_any_element()
     }
 
     pub(super) fn render_recovery_settings(&self, cx: &mut Context<Self>) -> AnyElement {

@@ -24,6 +24,7 @@ pub mod note;
 pub mod outline;
 pub mod paste;
 pub mod pdf_export;
+pub mod periodic;
 pub mod plugin_contract;
 pub mod ports;
 pub mod refactor;

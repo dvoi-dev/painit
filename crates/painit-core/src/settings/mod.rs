@@ -55,8 +55,9 @@ pub use obsidian_workspace::{
 };
 pub use plugins::{
     DAILY_NOTE_DEFAULT_FORMAT, DailyNotesConfig, FILE_RECOVERY_DEFAULT_INTERVAL,
-    FILE_RECOVERY_DEFAULT_KEEP_DAYS, FileRecoveryConfig, TEMPLATES_DEFAULT_DATE_FORMAT,
-    TEMPLATES_DEFAULT_TIME_FORMAT, TemplatesConfig, Workspaces, ZK_PREFIXER_DEFAULT_FORMAT,
+    FILE_RECOVERY_DEFAULT_KEEP_DAYS, FileRecoveryConfig, MONTHLY_NOTE_DEFAULT_FORMAT, Period,
+    PeriodicNoteConfig, TEMPLATES_DEFAULT_DATE_FORMAT, TEMPLATES_DEFAULT_TIME_FORMAT,
+    TemplatesConfig, WEEKLY_NOTE_DEFAULT_FORMAT, Workspaces, ZK_PREFIXER_DEFAULT_FORMAT,
     ZkPrefixerConfig,
 };
 pub use switcher::SwitcherConfig;

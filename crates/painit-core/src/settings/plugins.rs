@@ -17,6 +17,12 @@ use serde_json::{Map, Number, Value};
 /// What a daily note is named when the format is empty or absent.
 pub const DAILY_NOTE_DEFAULT_FORMAT: &str = "YYYY-MM-DD";
 
+/// What a weekly note is named when its format is empty or absent.
+pub const WEEKLY_NOTE_DEFAULT_FORMAT: &str = "GGGG-[W]WW";
+
+/// What a monthly note is named when its format is empty or absent.
+pub const MONTHLY_NOTE_DEFAULT_FORMAT: &str = "YYYY-MM";
+
 /// What a unique note is named by when the format is empty or absent.
 pub const ZK_PREFIXER_DEFAULT_FORMAT: &str = "YYYYMMDDHHmm";
 
@@ -45,9 +51,89 @@ pub struct DailyNotesConfig {
     /// A template applied to a note the plugin creates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// Weekly periodic note options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weekly: Option<PeriodicNoteConfig>,
+    /// Monthly periodic note options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monthly: Option<PeriodicNoteConfig>,
     /// Keys this crate does not model, kept for the round trip.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
+}
+
+/// How often a periodic note repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Period {
+    /// One note per day.
+    Daily,
+    /// One note per ISO week.
+    Weekly,
+    /// One note per month.
+    Monthly,
+}
+
+impl Period {
+    /// The noun this period uses in user-facing messages.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Daily => "daily",
+            Self::Weekly => "weekly",
+            Self::Monthly => "monthly",
+        }
+    }
+
+    /// The format a note of this period uses when none is configured.
+    #[must_use]
+    pub const fn default_format(self) -> &'static str {
+        match self {
+            Self::Daily => DAILY_NOTE_DEFAULT_FORMAT,
+            Self::Weekly => WEEKLY_NOTE_DEFAULT_FORMAT,
+            Self::Monthly => MONTHLY_NOTE_DEFAULT_FORMAT,
+        }
+    }
+}
+
+/// Weekly or monthly periodic note options inside `daily-notes.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeriodicNoteConfig {
+    /// A moment format naming the note; empty or absent means the period's
+    /// default format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// Vault-relative folder the notes are created in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// A template applied to a note the plugin creates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<String>,
+    /// Keys this crate does not model, kept for the round trip.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl PeriodicNoteConfig {
+    /// The configured format, or `default` when empty or absent.
+    #[must_use]
+    pub fn format_or<'a>(&'a self, default: &'a str) -> &'a str {
+        self.format
+            .as_deref()
+            .filter(|format| !format.is_empty())
+            .unwrap_or(default)
+    }
+
+    /// The configured folder, empty meaning the vault root.
+    #[must_use]
+    pub fn folder(&self) -> &str {
+        self.folder.as_deref().unwrap_or_default()
+    }
+
+    /// The configured template path, empty meaning no template.
+    #[must_use]
+    pub fn template(&self) -> &str {
+        self.template.as_deref().unwrap_or_default()
+    }
 }
 
 impl DailyNotesConfig {
@@ -70,6 +156,52 @@ impl DailyNotesConfig {
     #[must_use]
     pub fn template(&self) -> &str {
         self.template.as_deref().unwrap_or_default()
+    }
+
+    /// The configured format for `period`, or its default when empty or absent.
+    #[must_use]
+    pub fn periodic_format(&self, period: Period) -> &str {
+        match period {
+            Period::Daily => self.format(),
+            Period::Weekly => self
+                .weekly
+                .as_ref()
+                .map_or(WEEKLY_NOTE_DEFAULT_FORMAT, |config| {
+                    config.format_or(WEEKLY_NOTE_DEFAULT_FORMAT)
+                }),
+            Period::Monthly => self
+                .monthly
+                .as_ref()
+                .map_or(MONTHLY_NOTE_DEFAULT_FORMAT, |config| {
+                    config.format_or(MONTHLY_NOTE_DEFAULT_FORMAT)
+                }),
+        }
+    }
+
+    /// The configured folder for `period`, empty meaning the vault root.
+    #[must_use]
+    pub fn periodic_folder(&self, period: Period) -> &str {
+        match period {
+            Period::Daily => self.folder(),
+            Period::Weekly => self.weekly.as_ref().map_or("", PeriodicNoteConfig::folder),
+            Period::Monthly => self.monthly.as_ref().map_or("", PeriodicNoteConfig::folder),
+        }
+    }
+
+    /// The configured template for `period`, empty meaning no template.
+    #[must_use]
+    pub fn periodic_template(&self, period: Period) -> &str {
+        match period {
+            Period::Daily => self.template(),
+            Period::Weekly => self
+                .weekly
+                .as_ref()
+                .map_or("", PeriodicNoteConfig::template),
+            Period::Monthly => self
+                .monthly
+                .as_ref()
+                .map_or("", PeriodicNoteConfig::template),
+        }
     }
 }
 
@@ -257,6 +389,32 @@ mod tests {
         assert_eq!(config.format(), DAILY_NOTE_DEFAULT_FORMAT);
         assert_eq!(config.folder(), "Journal");
         assert_eq!(write_config(Some(text), &config).unwrap(), text);
+    }
+
+    #[test]
+    fn periodic_note_options_parse_and_fall_back_per_period() {
+        use super::{Period, WEEKLY_NOTE_DEFAULT_FORMAT};
+
+        let text = "{\n  \"weekly\": {\n    \"format\": \"YYYY-[W]ww\",\n    \"folder\": \"Weeks\",\n    \"template\": \"Templates/Week.md\",\n    \"futureKey\": 1\n  },\n  \"monthly\": {\n    \"folder\": \"Months\"\n  }\n}";
+        let config: DailyNotesConfig = parse_config(text).unwrap();
+        assert_eq!(config.periodic_format(Period::Weekly), "YYYY-[W]ww");
+        assert_eq!(config.periodic_folder(Period::Weekly), "Weeks");
+        assert_eq!(
+            config.periodic_template(Period::Weekly),
+            "Templates/Week.md"
+        );
+        assert_eq!(config.periodic_format(Period::Monthly), "YYYY-MM");
+        assert_eq!(config.periodic_folder(Period::Monthly), "Months");
+        assert_eq!(config.periodic_template(Period::Monthly), "");
+        assert_eq!(write_config(Some(text), &config).unwrap(), text);
+
+        let defaults = DailyNotesConfig::default();
+        assert_eq!(
+            defaults.periodic_format(Period::Weekly),
+            WEEKLY_NOTE_DEFAULT_FORMAT
+        );
+        assert_eq!(defaults.periodic_folder(Period::Weekly), "");
+        assert_eq!(defaults.periodic_template(Period::Weekly), "");
     }
 
     #[test]

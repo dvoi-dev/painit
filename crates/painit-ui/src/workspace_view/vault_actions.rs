@@ -404,6 +404,7 @@ impl WorkspaceView {
                 self.left_visible = true;
                 self.right_visible = true;
                 self.sidebar_tab = SidebarTab::Files;
+                self.calendar_month = painit_core::periodic::month_start(local_now().date());
                 let reload = self.pending_reload.take();
                 let reloading = reload.is_some();
                 let floating = if let Some(reload) = reload {

@@ -70,7 +70,7 @@ existing window. Pass `--new-window` to start an independent window instead.
 
 The main window is built around a tab strip:
 
-- **Left sidebar:** Files, Search, Tags, and Bookmarks panes.
+- **Left sidebar:** Files, Search, Tags, Bookmarks, and Calendar panes.
 - **Editor area:** one or more tabs; tabs can be split right or down into
   panes.
 - **Right sidebar:** Outline, Backlinks, Outgoing links, Properties, All
@@ -86,6 +86,15 @@ Click a note to open it in the active tab. To keep the current note open, use
 **Open in new tab** in the file's right-click menu or middle-click the file.
 Search results, bookmarks, the quick switcher, and links inside notes also
 open in the active tab.
+
+The **Calendar** pane shows a month grid with a dot on every day whose daily
+note exists. Click a day to open its note, creating it from the configured
+template when missing. The arrow buttons move between months and **Today**
+returns to the current month. Run **Daily notes: Open today's daily note**
+(`daily-notes`), **Open this week's note** (`daily-notes:open-weekly`), or
+**Open this month's note** (`daily-notes:open-monthly`) to create or open the
+current daily, weekly, or monthly periodic note; the previous/next commands
+step between existing notes of that period.
 
 Useful first moves:
 
@@ -134,7 +143,7 @@ directory (`.obsidian/` or `.painit/`).
 | `core-plugins.json` | Which core plugins are enabled |
 | `bookmarks.json` | Bookmarks pane items |
 | `command-palette.json` | Pinned command ids (`pinned`, in display order) |
-| `daily-notes.json` | Daily note folder, format, and template |
+| `daily-notes.json` | Daily, weekly, and monthly periodic note folders, formats, and templates |
 | `zk-prefixer.json` | Unique note prefix settings |
 | `file-recovery.json` | Local snapshot interval and retention |
 | `workspaces.json` | Saved workspace layouts |
@@ -220,7 +229,8 @@ modal popup with a sidebar of tabs, a close button, and dismissal by pressing
 - **Hotkeys** – the effective binding of every named command.
 - **Core plugins** and **Community plugins** – plugin state.
 - **Daily notes**, **Unique notes**, and **File recovery** – the matching
-  configuration documents.
+  configuration documents. Daily notes also configures the weekly and monthly
+  periodic note folders, formats, and templates.
 - **About** – the running version, a **Check for updates** button, and, when
   GitHub Releases has a newer painit, the release notes, an **Install** button,
   and a **Restart painit** button. painit checks for a newer release once when

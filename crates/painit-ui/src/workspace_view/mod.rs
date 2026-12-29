@@ -20,6 +20,7 @@ use painit_core::git::{
     DiffLineKind, FileDiff, GitChangeKind, GitCommit, GitStatus, GitStatusEntry,
 };
 use painit_core::graph::{GRAPH_VIEW_NOTE_ID, GRAPH_VIEW_TITLE, is_graph_view_note};
+use painit_core::settings::Period;
 use painit_core::suggest::{
     self, Accept as SuggestAcceptKind, LinkFormat, Options as SuggestOptions, Suggestion,
     Vault as SuggestVault,
@@ -109,6 +110,7 @@ mod shell;
 mod shell_panes;
 mod sidebar_backlinks;
 mod sidebar_bookmarks;
+mod sidebar_calendar;
 mod sidebar_cache;
 mod sidebar_chrome;
 mod sidebar_file_tree;
@@ -171,10 +173,10 @@ use helpers::{
 };
 use page_preview::{PagePreview, PagePreviewTarget};
 use pane_cache::{
-    BacklinkCacheKey, BacklinkTimes, CachedPreview, DocBacklinkCache, DocBacklinkCacheKey,
-    FileTreeCacheKey, FileTreeRow, FootnoteCacheKey, IndexCacheKey, MentionCache, MentionCacheKey,
-    PaletteCache, PaletteCacheKey, PaneDocument, PanelState, SearchCacheKey, SidebarCache,
-    StatusStatistics,
+    BacklinkCacheKey, BacklinkTimes, CachedPreview, CalendarCacheKey, DocBacklinkCache,
+    DocBacklinkCacheKey, FileTreeCacheKey, FileTreeRow, FootnoteCacheKey, IndexCacheKey,
+    MentionCache, MentionCacheKey, PaletteCache, PaletteCacheKey, PaneDocument, PanelState,
+    SearchCacheKey, SidebarCache, StatusStatistics,
 };
 use pane_options::{BacklinkPaneState, DocBacklinkState};
 use preview_embeds::PreviewEmbedResolver;
@@ -323,6 +325,7 @@ enum SidebarTab {
     Search,
     Tags,
     Bookmarks,
+    Calendar,
 }
 
 /// Pane currently displayed in the right sidebar.
@@ -466,9 +469,9 @@ impl From<bool> for OnOff {
     }
 }
 
-/// Direction for daily-note stepping.
+/// Direction for periodic-note stepping.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DailyStep {
+enum PeriodStep {
     Next,
     Previous,
 }
@@ -730,6 +733,8 @@ pub struct WorkspaceView {
     /// Scroll position of the outline pane list.
     outline_scroll: gpui::ScrollHandle,
     sidebar_tab: SidebarTab,
+    /// First day of the month the Calendar pane shows.
+    calendar_month: jiff::civil::Date,
     search_query: String,
     tag_filter: Option<String>,
     /// Vault-relative folder the Search pane is currently scoped to.
@@ -1385,6 +1390,7 @@ impl WorkspaceView {
             tag_show_nested: true,
             outline_scroll: gpui::ScrollHandle::new(),
             sidebar_tab: SidebarTab::Files,
+            calendar_month: painit_core::periodic::month_start(local_now().date()),
             search_query: String::new(),
             tag_filter: None,
             search_folder: None,

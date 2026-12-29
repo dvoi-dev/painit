@@ -954,6 +954,9 @@ fn registered_command_ids_map_to_workspace_commands() {
         "outline:open",
         "tag-pane:open",
         "bookmarks:open",
+        "daily-notes:open-calendar",
+        "daily-notes:open-weekly",
+        "daily-notes:next-monthly",
     ] {
         assert!(core_command_for(id).is_some(), "{id}");
     }
@@ -980,6 +983,13 @@ fn registered_command_ids_map_to_workspace_commands() {
         ("workspace:open-in-new-window", CoreCommand::PopoutActive),
         ("workspace:new-window", CoreCommand::NewWindow),
         ("workspace:move-to-new-window", CoreCommand::MoveToNewWindow),
+        ("daily-notes:open-calendar", CoreCommand::ShowCalendar),
+        ("daily-notes:open-weekly", CoreCommand::WeeklyNote),
+        ("daily-notes:previous-weekly", CoreCommand::WeeklyPrevious),
+        ("daily-notes:next-weekly", CoreCommand::WeeklyNext),
+        ("daily-notes:open-monthly", CoreCommand::MonthlyNote),
+        ("daily-notes:previous-monthly", CoreCommand::MonthlyPrevious),
+        ("daily-notes:next-monthly", CoreCommand::MonthlyNext),
     ];
     for (id, command) in mapped {
         assert_eq!(core_command_for(id), Some(command), "{id}");
@@ -1737,6 +1747,189 @@ fn startup_request_daily_opens_todays_daily_note(cx: &mut gpui::TestAppContext) 
         let active = view.session.active_note().expect("daily note is open");
         assert!(active.as_str().starts_with("daily/"), "{}", active.as_str());
         assert!(active.as_str().ends_with(".md"), "{}", active.as_str());
+    });
+}
+
+#[gpui::test]
+fn weekly_and_monthly_notes_open_create_and_step(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use painit_core::settings::{DailyNotesConfig, Period, PeriodicNoteConfig};
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{Overlay, PeriodStep, WorkspaceView};
+
+    let settings = VaultSettings {
+        daily_notes: Some(DailyNotesConfig {
+            weekly: Some(PeriodicNoteConfig {
+                folder: Some("weekly".to_owned()),
+                template: Some("templates/week.md".to_owned()),
+                ..PeriodicNoteConfig::default()
+            }),
+            monthly: Some(PeriodicNoteConfig {
+                folder: Some("monthly".to_owned()),
+                ..PeriodicNoteConfig::default()
+            }),
+            ..DailyNotesConfig::default()
+        }),
+        ..VaultSettings::default()
+    };
+    let (memory, session) = session_with(
+        &[
+            ("note.md", "# Note\n"),
+            ("templates/week.md", "Week of {{date}}\n"),
+        ],
+        settings,
+    );
+    memory.disable_watcher();
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    let day = jiff::civil::Date::new(2026, 12, 29).expect("valid test date");
+    view.update(cx, |view, cx| {
+        view.open_periodic_note(Period::Weekly, day, cx);
+        let active = view.session.active_note().expect("weekly note is open");
+        assert_eq!(active.as_str(), "weekly/2026-W53.md");
+        assert_eq!(view.editor.read(cx).content(), "Week of 2026-12-29\n");
+
+        view.open_periodic_note(Period::Monthly, day, cx);
+        let active = view.session.active_note().expect("monthly note is open");
+        assert_eq!(active.as_str(), "monthly/2026-12.md");
+
+        let today = super::local_now().date();
+        let next_week =
+            painit_core::periodic::shift_date(today, Period::Weekly, 1).expect("next week");
+        view.open_periodic_note(Period::Weekly, next_week, cx);
+        view.open_periodic_note(Period::Weekly, today, cx);
+        view.open_periodic_step(Period::Weekly, PeriodStep::Next, cx);
+        let expected = view
+            .periodic_note_path(Period::Weekly, next_week)
+            .expect("next weekly path");
+        assert_eq!(
+            view.session.active_note().map(NoteId::as_str),
+            Some(expected.as_str())
+        );
+
+        let next_month =
+            painit_core::periodic::shift_date(today, Period::Monthly, 1).expect("next month");
+        view.open_periodic_note(Period::Monthly, next_month, cx);
+        view.open_periodic_note(Period::Monthly, today, cx);
+        view.open_periodic_step(Period::Monthly, PeriodStep::Next, cx);
+        let expected = view
+            .periodic_note_path(Period::Monthly, next_month)
+            .expect("next monthly path");
+        assert_eq!(
+            view.session.active_note().map(NoteId::as_str),
+            Some(expected.as_str())
+        );
+    });
+}
+
+#[gpui::test]
+fn calendar_pane_marks_daily_notes_and_opens_or_creates_on_click(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+    use painit_core::settings::DailyNotesConfig;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{Overlay, SidebarTab, WorkspaceView};
+
+    let settings = VaultSettings {
+        daily_notes: Some(DailyNotesConfig {
+            folder: Some("daily".to_owned()),
+            ..DailyNotesConfig::default()
+        }),
+        ..VaultSettings::default()
+    };
+    let (memory, session) = session_with(
+        &[("note.md", "# Note\n"), ("daily/2026-12-10.md", "# Ten\n")],
+        settings,
+    );
+    memory.disable_watcher();
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view
+    });
+    let date =
+        |year, month, day| jiff::civil::Date::new(year, month, day).expect("valid test date");
+    view.update(cx, |view, cx| {
+        view.left_visible = true;
+        view.sidebar_tab = SidebarTab::Calendar;
+        view.calendar_month = painit_core::periodic::month_start(date(2026, 12, 1));
+        view.refresh_sidebar_cache();
+        let grid = view
+            .sidebar_cache
+            .calendar
+            .grid
+            .as_ref()
+            .expect("month grid");
+        assert_eq!((grid.year, grid.month), (2026, 12));
+        assert_eq!(
+            grid.weeks
+                .iter()
+                .flatten()
+                .filter(|cell| cell.in_month)
+                .count(),
+            31
+        );
+        assert!(
+            view.sidebar_cache
+                .calendar
+                .existing
+                .contains(&(2026, 12, 10))
+        );
+        assert!(
+            !view
+                .sidebar_cache
+                .calendar
+                .existing
+                .contains(&(2026, 12, 11))
+        );
+
+        view.open_calendar_day(date(2026, 12, 10), cx);
+        assert_eq!(
+            view.session.active_note().map(NoteId::as_str),
+            Some("daily/2026-12-10.md")
+        );
+        assert_eq!(view.calendar_month, date(2026, 12, 1));
+
+        view.open_calendar_day(date(2026, 12, 11), cx);
+        assert_eq!(
+            view.session.active_note().map(NoteId::as_str),
+            Some("daily/2026-12-11.md")
+        );
+        let created = NoteId::new("daily/2026-12-11.md").expect("note id");
+        assert!(
+            view.session
+                .index()
+                .is_some_and(|index| index.contains(&created))
+        );
+
+        view.open_calendar_day(date(2027, 1, 1), cx);
+        assert_eq!(
+            view.session.active_note().map(NoteId::as_str),
+            Some("daily/2027-01-01.md")
+        );
+        assert_eq!(view.calendar_month, date(2027, 1, 1));
+
+        view.step_calendar_month(-1, cx);
+        assert_eq!(view.calendar_month, date(2026, 12, 1));
+        view.step_calendar_month(1, cx);
+        assert_eq!(view.calendar_month, date(2027, 1, 1));
+        view.show_calendar_today(cx);
+        assert_eq!(
+            view.calendar_month,
+            painit_core::periodic::month_start(super::local_now().date())
+        );
     });
 }
 

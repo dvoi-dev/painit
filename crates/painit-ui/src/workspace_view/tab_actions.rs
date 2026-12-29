@@ -230,7 +230,19 @@ impl WorkspaceView {
     }
 
     pub(super) fn open_daily_note(&mut self, day_offset: i64, cx: &mut Context<Self>) {
-        let path = match self.daily_note_path(day_offset) {
+        let date = add_days(local_now(), day_offset).date();
+        self.open_periodic_note(Period::Daily, date, cx);
+    }
+
+    /// Opens the note for `period` containing `date`, creating it when it does
+    /// not exist yet.
+    pub(super) fn open_periodic_note(
+        &mut self,
+        period: Period,
+        date: jiff::civil::Date,
+        cx: &mut Context<Self>,
+    ) {
+        let path = match self.periodic_note_path(period, date) {
             Ok(path) => path,
             Err(error) => {
                 self.status = error;
@@ -252,16 +264,17 @@ impl WorkspaceView {
             .vault_settings()
             .map(crate::backend::VaultSettings::daily_notes)
             .unwrap_or_default()
-            .template()
+            .periodic_template(period)
             .to_owned();
-        let source = match self.expand_template(&template, path.title()) {
-            Ok(source) => source,
-            Err(error) => {
-                self.status = error;
-                cx.notify();
-                return;
-            }
-        };
+        let source =
+            match self.expand_template_at(&template, path.title(), Self::periodic_stamp(date)) {
+                Ok(source) => source,
+                Err(error) => {
+                    self.status = error;
+                    cx.notify();
+                    return;
+                }
+            };
         match self.session.create_note_with_content(path, source) {
             Ok(note) => {
                 self.file_selection = Some(note.clone());
@@ -276,25 +289,59 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    pub(super) fn open_daily_step(&mut self, step: DailyStep, cx: &mut Context<Self>) {
+    /// Opens the current note for `period`.
+    pub(super) fn open_periodic_today(&mut self, period: Period, cx: &mut Context<Self>) {
+        self.open_periodic_note(period, local_now().date(), cx);
+    }
+
+    /// The template stamp for a periodic note dated `date`, keeping the
+    /// current clock time for `{{time}}`.
+    fn periodic_stamp(date: jiff::civil::Date) -> painit_core::templates::Stamp {
+        let now = stamp_from(&local_now());
+        let mut at = painit_core::periodic::stamp_for_date(date, now.offset_seconds);
+        at.hour = now.hour;
+        at.minute = now.minute;
+        at.second = now.second;
+        at
+    }
+
+    pub(super) fn open_daily_step(&mut self, step: PeriodStep, cx: &mut Context<Self>) {
+        self.open_periodic_step(Period::Daily, step, cx);
+    }
+
+    pub(super) fn open_periodic_step(
+        &mut self,
+        period: Period,
+        step: PeriodStep,
+        cx: &mut Context<Self>,
+    ) {
         let Some(index) = self.session.index() else {
             self.status = "Open a vault first".to_owned();
             cx.notify();
             return;
         };
         // A format that cannot be rendered is reported, not searched.
-        if let Err(error) = self.daily_note_path(0) {
+        let today = local_now().date();
+        if let Err(error) = self.periodic_note_path(period, today) {
             self.status = error;
             cx.notify();
             return;
         }
-        for distance in 1..=3660_i64 {
-            let offset = if step == DailyStep::Next {
+        let limit = match period {
+            Period::Daily => 3660_i64,
+            Period::Weekly => 1040_i64,
+            Period::Monthly => 1200_i64,
+        };
+        for distance in 1..=limit {
+            let offset = if step == PeriodStep::Next {
                 distance
             } else {
                 -distance
             };
-            let Ok(path) = self.daily_note_path(offset) else {
+            let Some(date) = painit_core::periodic::shift_date(today, period, offset) else {
+                break;
+            };
+            let Ok(path) = self.periodic_note_path(period, date) else {
                 break;
             };
             if index.contains(&NoteId::from_path(&path)) {
@@ -303,29 +350,26 @@ impl WorkspaceView {
             }
         }
         self.status = match step {
-            DailyStep::Next => "No next daily note".to_owned(),
-            DailyStep::Previous => "No previous daily note".to_owned(),
+            PeriodStep::Next => format!("No next {} note", period.label()),
+            PeriodStep::Previous => format!("No previous {} note", period.label()),
         };
         cx.notify();
     }
 
-    pub(super) fn daily_note_path(&self, day_offset: i64) -> Result<NotePath, String> {
+    pub(super) fn periodic_note_path(
+        &self,
+        period: Period,
+        date: jiff::civil::Date,
+    ) -> Result<NotePath, String> {
         let options = self
             .session
             .vault_settings()
             .map(crate::backend::VaultSettings::daily_notes)
             .unwrap_or_default();
-        let at = add_days(local_now(), day_offset);
-        let stamp = stamp_from(&at);
-        let name = painit_core::templates::try_format(options.format(), &stamp)
-            .map_err(|error| error.to_string())?;
-        let folder = options.folder().trim_matches('/');
-        let candidate = if folder.is_empty() {
-            format!("{name}.md")
-        } else {
-            format!("{folder}/{name}.md")
-        };
-        NotePath::parse(&candidate).map_err(|error| error.to_string())
+        let offset = stamp_from(&local_now()).offset_seconds;
+        let stamp = painit_core::periodic::stamp_for_date(date, offset);
+        painit_core::periodic::note_path(&options, period, &stamp)
+            .map_err(|error| error.to_string())
     }
 
     /// Where a new note named `name` goes. A name that already says its
@@ -361,6 +405,16 @@ impl WorkspaceView {
         template: &str,
         title: &str,
     ) -> Result<String, String> {
+        let stamp = stamp_from(&local_now());
+        self.expand_template_at(template, title, stamp)
+    }
+
+    pub(super) fn expand_template_at(
+        &mut self,
+        template: &str,
+        title: &str,
+        stamp: painit_core::templates::Stamp,
+    ) -> Result<String, String> {
         if template.is_empty() {
             return Ok(String::new());
         }
@@ -387,7 +441,6 @@ impl WorkspaceView {
                 Err(_) => return Ok(String::new()),
             },
         };
-        let stamp = stamp_from(&local_now());
         let formats = self
             .session
             .vault_settings()

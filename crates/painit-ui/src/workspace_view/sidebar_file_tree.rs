@@ -615,6 +615,20 @@ impl WorkspaceView {
                     }),
                 )
             }))
+            .children(
+                (self.session.core_plugin_enabled("daily-notes")
+                    && !hidden(&["daily-notes:open-calendar"]))
+                .then(|| {
+                    self.rail_button(
+                        "rail-calendar",
+                        IconName::Calendar,
+                        tab_state(SidebarTab::Calendar),
+                        cx.listener(|this, event, window, cx| {
+                            this.rail_sidebar_clicked(SidebarTab::Calendar, event, window, cx);
+                        }),
+                    )
+                }),
+            )
             .child(div().flex_1())
             .children((!hidden(&["app:open-help"])).then(|| {
                 self.rail_button(

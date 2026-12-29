@@ -180,6 +180,13 @@ properties:open-local	Properties view: Show file properties
 daily-notes	Daily notes: Open today's daily note
 daily-notes:goto-prev	Daily notes: Open previous daily note
 daily-notes:goto-next	Daily notes: Open next daily note
+daily-notes:open-calendar	Daily notes: Open calendar
+daily-notes:open-weekly	Daily notes: Open this week's note
+daily-notes:previous-weekly	Daily notes: Open previous weekly note
+daily-notes:next-weekly	Daily notes: Open next weekly note
+daily-notes:open-monthly	Daily notes: Open this month's note
+daily-notes:previous-monthly	Daily notes: Open previous monthly note
+daily-notes:next-monthly	Daily notes: Open next monthly note
 insert-template	Templates: Insert template
 insert-current-date	Templates: Insert current date
 insert-current-time	Templates: Insert current time

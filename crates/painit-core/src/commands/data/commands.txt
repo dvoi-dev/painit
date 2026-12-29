@@ -41,6 +41,13 @@ canvas:new-file
 command-palette:open
 daily-notes:goto-next
 daily-notes:goto-prev
+daily-notes:next-monthly
+daily-notes:next-weekly
+daily-notes:open-calendar
+daily-notes:open-monthly
+daily-notes:open-weekly
+daily-notes:previous-monthly
+daily-notes:previous-weekly
 editor:add-cursor-above
 editor:add-cursor-below
 editor:attach-file

@@ -160,6 +160,44 @@ fn reading_view_follows_the_settings_and_keeps_its_look_without_them() {
     );
 }
 
+#[test]
+fn periodic_note_settings_read_and_write_each_period() {
+    use crate::backend::VaultSettings;
+    use crate::workspace_view::SettingText;
+
+    let mut settings = VaultSettings::default();
+    SettingText::WeeklyFormat.apply(&mut settings, "YYYY-[W]ww".to_owned());
+    SettingText::WeeklyFolder.apply(&mut settings, "Weeks".to_owned());
+    SettingText::WeeklyTemplate.apply(&mut settings, "Templates/Week.md".to_owned());
+    SettingText::MonthlyFolder.apply(&mut settings, "Months".to_owned());
+
+    assert_eq!(SettingText::WeeklyFormat.value(&settings), "YYYY-[W]ww");
+    assert_eq!(SettingText::WeeklyFolder.value(&settings), "Weeks");
+    assert_eq!(
+        SettingText::WeeklyTemplate.value(&settings),
+        "Templates/Week.md"
+    );
+    assert_eq!(SettingText::MonthlyFormat.value(&settings), "YYYY-MM");
+    assert_eq!(SettingText::MonthlyFolder.value(&settings), "Months");
+    assert_eq!(SettingText::MonthlyTemplate.value(&settings), "");
+
+    let config = settings.daily_notes();
+    assert_eq!(
+        config
+            .weekly
+            .as_ref()
+            .and_then(|weekly| weekly.format.as_deref()),
+        Some("YYYY-[W]ww")
+    );
+    assert_eq!(
+        config
+            .monthly
+            .as_ref()
+            .and_then(|monthly| monthly.folder.as_deref()),
+        Some("Months")
+    );
+}
+
 #[gpui::test]
 fn types_json_kinds_reach_the_property_panes(cx: &mut TestAppContext) {
     use gpui::AppContext as _;

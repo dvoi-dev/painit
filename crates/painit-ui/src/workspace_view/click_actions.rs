@@ -446,6 +446,7 @@ impl WorkspaceView {
             SidebarTab::Search => self.sidebar_search_clicked(event, window, cx),
             SidebarTab::Tags => self.sidebar_tags_clicked(event, window, cx),
             SidebarTab::Bookmarks => self.sidebar_bookmarks_clicked(event, window, cx),
+            SidebarTab::Calendar => self.sidebar_calendar_clicked(window, cx),
         }
     }
 
@@ -497,6 +498,12 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         self.sidebar_tab = SidebarTab::Bookmarks;
+        self.redirect_sidebar_focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn sidebar_calendar_clicked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_tab = SidebarTab::Calendar;
         self.redirect_sidebar_focus(window, cx);
         cx.notify();
     }

@@ -219,7 +219,7 @@ impl WorkspaceView {
 
     #[allow(
         clippy::cognitive_complexity,
-        reason = "One cache refresh coordinates the Files, Search, Tags and Bookmarks panes"
+        reason = "One cache refresh coordinates the Files, Search, Tags, Bookmarks and Calendar panes"
     )]
     pub(super) fn refresh_sidebar_cache(&mut self) {
         let index_key = IndexCacheKey::from_vault_key(self.session.cache_key());
@@ -252,6 +252,46 @@ impl WorkspaceView {
                     }
                 }
                 SidebarTab::Bookmarks => {}
+                SidebarTab::Calendar => {
+                    let year = self.calendar_month.year();
+                    let month = self.calendar_month.month();
+                    let options = self
+                        .session
+                        .vault_settings()
+                        .map(crate::backend::VaultSettings::daily_notes)
+                        .unwrap_or_default();
+                    let key = CalendarCacheKey {
+                        index: index_key,
+                        year,
+                        month,
+                        format: options.format().to_owned(),
+                        folder: options.folder().to_owned(),
+                    };
+                    if self.sidebar_cache.calendar.key.as_ref() != Some(&key) {
+                        let grid = painit_core::periodic::month_grid(year, month);
+                        let mut existing = BTreeSet::new();
+                        if let Some(grid) = &grid {
+                            let index = self.session.index();
+                            for cell in grid.weeks.iter().flatten() {
+                                let Ok(path) = self.periodic_note_path(Period::Daily, cell.date)
+                                else {
+                                    continue;
+                                };
+                                let note = NoteId::from_path(&path);
+                                if index.is_some_and(|index| index.contains(&note)) {
+                                    existing.insert((
+                                        cell.date.year(),
+                                        cell.date.month(),
+                                        cell.date.day(),
+                                    ));
+                                }
+                            }
+                        }
+                        self.sidebar_cache.calendar.grid = grid;
+                        self.sidebar_cache.calendar.existing = existing;
+                        self.sidebar_cache.calendar.key = Some(key);
+                    }
+                }
             }
         }
 
