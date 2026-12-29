@@ -18,12 +18,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - `painit plugin new` scaffold, hot reload during development, and installing plugins from a ZIP or URL
 
-## Command Catalog
-
-- Wire `Mod+9` to `workspace:goto-last-tab`
-- Tab switcher overlay (`app:show-tab-switcher`)
-- Debug info dialog (`app:show-debug-info`)
-
 ## Backup and Export
 
 - Vault backup as a ZIP archive with restore
@@ -46,9 +40,9 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Suggested Order & Dependencies
 
 1. **Linux Release & Stability:** Wayland/X11 manual check (owner).
-2. **Non-UI features:** command catalog gaps that add no surface, snippet packs, plugin development, and backup and export.
+2. **Non-UI features:** snippet packs, plugin development, and backup and export.
 3. **Accessibility:** keyboard focus and screen reader support, before new UI surfaces land.
-4. **UI features:** tab switcher and debug info, PDF annotations, and the Bases chart view.
+4. **UI features:** PDF annotations and the Bases chart view.
 5. **Localized interface:** German first, once the strings of the features above exist.
 6. **Windows and macOS packages:** last, once the feature set is stable.
 7. **Design update:** when the owner allows it.

@@ -55,6 +55,7 @@ theme:toggle-light-dark	Toggle light/dark mode
 theme:switch	Change theme...
 app:open-settings	Open settings
 app:show-release-notes	Show release notes
+app:show-tab-switcher	Show tab switcher
 markdown:toggle-preview	Toggle reading view
 markdown:add-metadata-property	Add file property
 markdown:add-alias	Add alias

@@ -155,7 +155,8 @@ Useful entries include:
 - **Save current file**, **Toggle reading view**, **Find in note**, **Find
   and replace in note**, **Format current note**, **Toggle format on save**;
 - **New note**, **Rename file**, **Close current tab**, **Split right**,
-  **Split down**, **Next tab**, **Previous tab**;
+  **Split down**, **Next tab**, **Previous tab**, **Show tab switcher**,
+  **Show debug info**;
 - **Open graph view**, **Open backlinks**, **Open outline**, **Open tags**,
   **Open properties**, **Open bookmarks**, **Show footnotes**;
 - **Toggle focus mode** (`Ctrl+Alt+F`), **Toggle typewriter mode**
@@ -171,6 +172,16 @@ Useful entries include:
 Commands that the desktop shell does not implement are not listed. The
 Obsidian-compatible catalog is larger than the current palette; see
 [Keyboard shortcuts](hotkeys.md).
+
+**Show tab switcher** (`app:show-tab-switcher`) lists every open tab in the
+workspace; `Up`/`Down` moves the selection, `Enter` or a click switches to it,
+and `Esc` closes the overlay. **Go to last tab** (`workspace:goto-last-tab`,
+`Mod+9`) switches back to the tab that was active before the current one.
+
+**Show debug info** (`app:show-debug-info`) opens a read-only report with the
+painit version, operating system, theme and snippet state, enabled community
+plugins, and vault path. **Copy to clipboard** copies the report for a bug
+report and closes the dialog.
 
 ## In-note find and replace
 

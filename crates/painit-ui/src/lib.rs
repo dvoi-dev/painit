@@ -36,6 +36,7 @@ pub mod backend;
 pub mod bases_view;
 pub mod canvas_view;
 pub mod code_highlight;
+pub mod debug_info;
 pub mod declarative;
 pub mod editor_fold;
 pub mod editor_line;
@@ -290,8 +291,8 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
         ActualSize, CloseOverlay, ConflictKeepLocal, ConflictReload, ConflictSaveCopy,
         FileTreeDown, FileTreeOpen, FileTreeUp, PaletteCreate, PaletteDown, PaletteUp, QuickSwitch,
         SettingsDown, SettingsUp, SidebarListDown, SidebarListOpen, SidebarListUp, SuggestAccept,
-        SuggestAcceptInside, SuggestDown, SuggestTyped, SuggestUp, ToggleSelectedPlugin, ZoomIn,
-        ZoomOut,
+        SuggestAcceptInside, SuggestDown, SuggestTyped, SuggestUp, TabSwitcherConfirm,
+        TabSwitcherDown, TabSwitcherUp, ToggleSelectedPlugin, ZoomIn, ZoomOut,
     };
 
     // A heap-allocated Vec: on Windows `KeyBinding` is large enough that an
@@ -410,6 +411,10 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", PaletteUp, Some("PaletteInput")),
         KeyBinding::new("down", PaletteDown, Some("PaletteInput")),
         KeyBinding::new("shift-enter", PaletteCreate, Some("PaletteInput")),
+        // Tab switcher navigation.
+        KeyBinding::new("up", TabSwitcherUp, Some("TabSwitcher")),
+        KeyBinding::new("down", TabSwitcherDown, Some("TabSwitcher")),
+        KeyBinding::new("enter", TabSwitcherConfirm, Some("TabSwitcher")),
     ];
     #[cfg(target_os = "macos")]
     {
@@ -653,6 +658,9 @@ mod tests {
         assert!(command_action("painit:toggle-focus-mode").is_some());
         assert!(command_action("painit:toggle-typewriter-mode").is_some());
         assert!(command_action("painit:toggle-plugins").is_some());
+        assert!(command_action("workspace:goto-last-tab").is_some());
+        assert!(command_action("app:show-tab-switcher").is_some());
+        assert!(command_action("app:show-debug-info").is_some());
         assert!(command_action("daily-notes").is_some());
         assert!(command_action("unknown:command").is_none());
     }

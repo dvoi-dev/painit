@@ -86,6 +86,7 @@ impl WorkspaceView {
                 || self.workspace_focus.clone(),
                 |view| view.read(cx).focus_handle(cx),
             ),
+            FocusTarget::TabSwitcher => self.tab_switcher_focus.clone(),
         };
         window.focus(&handle, cx);
     }

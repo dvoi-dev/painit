@@ -258,6 +258,136 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    pub(super) fn open_debug_info(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        self.overlay = Overlay::DebugInfo;
+        self.pending_focus = Some(FocusTarget::Workspace);
+        cx.notify();
+    }
+
+    /// Returns the text the debug info modal shows and copies.
+    pub(super) fn debug_info_text(&self) -> String {
+        let settings = self.session.vault_settings();
+        let live_preview = settings
+            .and_then(|settings| settings.app.live_preview)
+            .unwrap_or(true);
+        let base_theme = settings.and_then(|settings| settings.appearance.theme.clone());
+        let community_theme = settings.and_then(|settings| settings.appearance.css_theme.clone());
+        let snippets = settings
+            .and_then(|settings| settings.appearance.enabled_css_snippets.as_ref())
+            .map_or(0, Vec::len);
+        let plugins = self
+            .session
+            .plugins()
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.enabled)
+            .count();
+        let info = crate::debug_info::SystemInfo {
+            version: painit_core::AppMetadata::current().version().to_owned(),
+            os: crate::debug_info::operating_system(),
+            live_preview,
+            base_theme,
+            community_theme,
+            snippets,
+            plugins,
+            vault: self
+                .session
+                .vault_root()
+                .map(|root| root.display().to_string()),
+        };
+        crate::debug_info::debug_text(&info)
+    }
+
+    pub(super) fn render_debug_info(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = self.theme;
+        let text = self.debug_info_text();
+        let copy = text.clone();
+        self.style_modal_card(div().id("debug-info-card"), 720.0)
+            .gap(px(12.0))
+            .p(px(22.0))
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child("Debug info"),
+            )
+            .child(
+                div()
+                    .id("debug-info-text")
+                    .w_full()
+                    .min_w(px(0.0))
+                    .max_h(px(320.0))
+                    .overflow_y_scroll()
+                    .p(px(12.0))
+                    .rounded(px(RADIUS_M))
+                    .bg(theme.surface_lowest)
+                    .border_1()
+                    .border_color(theme.border)
+                    .font_family(crate::fonts::mono())
+                    .text_size(px(FONT_UI_SMALLER))
+                    .text_color(theme.foreground)
+                    .whitespace_normal()
+                    .child(text),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .pt(px(12.0))
+                    .border_t_1()
+                    .border_color(theme.divider)
+                    .child(self.styled_button(
+                        "debug-info-done",
+                        "Done",
+                        ButtonTone::Secondary,
+                        cx.listener(|this, _event, _window, cx| {
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            cx.notify();
+                        }),
+                    ))
+                    .child(self.styled_button(
+                        "debug-info-copy",
+                        "Copy to clipboard",
+                        ButtonTone::Primary,
+                        cx.listener(move |this, _event, _window, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()));
+                            this.overlay = Overlay::None;
+                            this.pending_focus = Some(this.note_focus_target());
+                            this.status = "Debug info copied".to_owned();
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn goto_last_tab(&mut self, cx: &mut Context<Self>) {
+        if self.block_for_overlay(cx) {
+            return;
+        }
+        let Some(tab) = self.session.workspace().last_active_tab() else {
+            self.status = "No previous tab".to_owned();
+            cx.notify();
+            return;
+        };
+        let Some(note) = self
+            .session
+            .workspace()
+            .tab(tab)
+            .map(|tab| tab.note().clone())
+        else {
+            return;
+        };
+        self.activate_tab(tab, note, cx);
+    }
+
     pub(super) fn goto_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         let pane = self.session.workspace().focused_pane();
         let Some(tab) = pane
@@ -491,12 +621,20 @@ impl WorkspaceView {
             }
             ExternalKind::Pdf => {
                 if !self.pdf_views.contains_key(note) {
+                    let weak = cx.weak_entity();
+                    let inserter: Rc<dyn Fn(String, &mut App)> = Rc::new(move |text, app| {
+                        let _ = weak.update(app, |this: &mut Self, cx| {
+                            this.insert_pdf_quote(text, cx);
+                        });
+                    });
                     let entity = cx.new(|cx| {
                         crate::rich::pdf_view::PdfView::new(
                             cx,
                             file_path.to_path_buf(),
                             root.to_path_buf(),
                         )
+                        .with_files(files.clone())
+                        .with_note_inserter(inserter)
                     });
                     self.pdf_views.insert(note.clone(), entity);
                 }
@@ -912,6 +1050,8 @@ impl WorkspaceView {
             | Overlay::ThemeBrowser
             | Overlay::Slides
             | Overlay::Help
+            | Overlay::DebugInfo
+            | Overlay::TabSwitcher
             | Overlay::Diagnostics
             | Overlay::EncryptedFiles
             | Overlay::CopySearchResults

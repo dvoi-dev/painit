@@ -282,6 +282,7 @@ pub struct SplitContainer {
 struct WorkspaceState {
     root: PaneNode,
     focused: PaneId,
+    last_active: Option<TabId>,
 }
 
 /// Bounded snapshot history with undo and redo stacks.
@@ -375,6 +376,7 @@ impl<T> Default for EditHistory<T> {
 pub struct Workspace {
     root: PaneNode,
     focused: PaneId,
+    last_active: Option<TabId>,
     next_pane: u64,
     next_tab: u64,
     next_link: u64,
@@ -399,6 +401,7 @@ impl Workspace {
         Self {
             root,
             focused: PaneId(1),
+            last_active: None,
             next_pane: 2,
             next_tab: 1,
             next_link: 1,
@@ -428,6 +431,17 @@ impl Workspace {
     #[must_use]
     pub fn focused_tab(&self) -> Option<&Tab> {
         self.focused_pane().and_then(Pane::active_tab)
+    }
+
+    /// Returns the tab that was active before the focused tab, when it is still
+    /// open and differs from the focused tab.
+    #[must_use]
+    pub fn last_active_tab(&self) -> Option<TabId> {
+        let previous = self.last_active?;
+        if self.focused_tab().map(Tab::id) == Some(previous) {
+            return None;
+        }
+        self.tab(previous).map(Tab::id)
     }
 
     /// Returns a pane by identifier.
@@ -566,6 +580,7 @@ impl Workspace {
             return Ok(existing);
         }
 
+        let previous = self.focused_tab().map(Tab::id);
         self.checkpoint();
         let tab_id = TabId(self.next_tab);
         self.next_tab = self.next_tab.saturating_add(1);
@@ -585,6 +600,7 @@ impl Workspace {
         pane.tabs.push(tab);
         pane.active = Some(tab_id);
         self.focused = pane_id;
+        self.remember_last_active(previous);
         Ok(tab_id)
     }
 
@@ -607,6 +623,7 @@ impl Workspace {
             self.activate_tab(existing)?;
             return Ok(existing);
         }
+        let previous = self.focused_tab().map(Tab::id);
         self.checkpoint();
         let tab_id = TabId(self.next_tab);
         self.next_tab = self.next_tab.saturating_add(1);
@@ -618,6 +635,7 @@ impl Workspace {
         pane.tabs.push(attached);
         pane.active = Some(tab_id);
         self.focused = pane_id;
+        self.remember_last_active(previous);
         Ok(tab_id)
     }
 
@@ -637,12 +655,14 @@ impl Workspace {
         {
             return Ok(());
         }
+        let previous = self.focused_tab().map(Tab::id);
         self.checkpoint();
         let Some(pane) = find_pane_mut(&mut self.root, pane_id) else {
             return Err(WorkspaceError::PaneNotFound(pane_id));
         };
         pane.active = Some(tab);
         self.focused = pane_id;
+        self.remember_last_active(previous);
         Ok(())
     }
 
@@ -805,6 +825,7 @@ impl Workspace {
             self.activate_tab(tab)?;
             return Ok(tab);
         }
+        let previous = self.focused_tab().map(Tab::id);
         self.checkpoint();
         let Some(source) = find_pane_mut(&mut self.root, source_pane) else {
             return Err(WorkspaceError::PaneNotFound(source_pane));
@@ -829,6 +850,7 @@ impl Workspace {
             .map(Tab::id)
         {
             self.activate_tab(existing)?;
+            self.remember_last_active(previous);
             if source_empty {
                 self.remove_empty_pane(source_pane);
             }
@@ -840,6 +862,7 @@ impl Workspace {
         target.tabs.push(moved);
         target.active = Some(tab);
         self.focused = target_pane;
+        self.remember_last_active(previous);
         if source_empty {
             self.remove_empty_pane(source_pane);
         }
@@ -876,6 +899,7 @@ impl Workspace {
         {
             return Ok(tab);
         }
+        let previous = self.focused_tab().map(Tab::id);
         self.checkpoint();
         let Some(source) = find_pane_mut(&mut self.root, source_pane) else {
             return Err(WorkspaceError::PaneNotFound(source_pane));
@@ -901,6 +925,7 @@ impl Workspace {
             return Err(WorkspaceError::PaneNotFound(target_pane));
         }
         self.focused = new_pane_id;
+        self.remember_last_active(previous);
         if source_empty && source_pane != target_pane {
             self.remove_empty_pane(source_pane);
         }
@@ -937,6 +962,7 @@ impl Workspace {
         if self.pane(target).is_none() {
             return Err(WorkspaceError::PaneNotFound(target));
         }
+        let previous = self.focused_tab().map(Tab::id);
         let new_id = PaneId(self.next_pane);
         self.next_pane = self.next_pane.saturating_add(1);
 
@@ -965,6 +991,7 @@ impl Workspace {
             return Err(WorkspaceError::PaneNotFound(target));
         }
         self.focused = new_id;
+        self.remember_last_active(previous);
         Ok(new_id)
     }
 
@@ -1130,6 +1157,7 @@ impl Workspace {
         WorkspaceState {
             root: self.root.clone(),
             focused: self.focused,
+            last_active: self.last_active,
         }
     }
 
@@ -1137,6 +1165,16 @@ impl Workspace {
     fn restore(&mut self, state: WorkspaceState) {
         self.root = state.root;
         self.focused = state.focused;
+        self.last_active = state.last_active;
+    }
+
+    /// Records `previous` as the tab to return to, unless it is now active.
+    fn remember_last_active(&mut self, previous: Option<TabId>) {
+        if let Some(previous) = previous
+            && self.focused_tab().map(Tab::id) != Some(previous)
+        {
+            self.last_active = Some(previous);
+        }
     }
 
     /// Finds the pane hosting a tab and the tab's display index.
@@ -1701,6 +1739,55 @@ mod tests {
         assert_eq!(workspace.focused_tab().map(Tab::id), Some(gamma));
         assert_eq!(workspace.adjacent_tab(TabDirection::Next), Some(alpha));
         assert_eq!(workspace.adjacent_tab(TabDirection::Previous), Some(beta));
+    }
+
+    #[test]
+    fn last_active_tab_tracks_the_previous_tab_and_clears_when_gone() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        assert_eq!(workspace.last_active_tab(), None);
+
+        let beta = workspace
+            .open_note(note("beta.md"), "Beta")
+            .expect("open beta");
+        assert_eq!(workspace.focused_tab().map(Tab::id), Some(beta));
+        assert_eq!(workspace.last_active_tab(), Some(alpha));
+
+        workspace.activate_tab(alpha).expect("activate alpha");
+        assert_eq!(workspace.last_active_tab(), Some(beta));
+        workspace.activate_tab(beta).expect("activate beta");
+        assert_eq!(workspace.last_active_tab(), Some(alpha));
+
+        // Reactivating the active tab keeps the tab to return to.
+        workspace.activate_tab(beta).expect("reactivate beta");
+        assert_eq!(workspace.last_active_tab(), Some(alpha));
+
+        workspace.close_tab(alpha).expect("close alpha");
+        assert_eq!(workspace.last_active_tab(), None);
+    }
+
+    #[test]
+    fn last_active_tab_survives_an_empty_split_until_a_tab_opens() {
+        let mut workspace = Workspace::new();
+        let alpha = workspace
+            .open_note(note("alpha.md"), "Alpha")
+            .expect("open alpha");
+        let pane = workspace
+            .split(SplitAxis::Horizontal, None)
+            .expect("empty split");
+        assert_eq!(workspace.focused_tab().map(Tab::id), None);
+        assert_eq!(workspace.last_active_tab(), Some(alpha));
+
+        let beta = workspace
+            .open_note(note("beta.md"), "Beta")
+            .expect("open beta in the empty pane");
+        assert_eq!(
+            workspace.find_tab_in_pane(pane, &note("beta.md")),
+            Some(beta)
+        );
+        assert_eq!(workspace.last_active_tab(), Some(alpha));
     }
 
     #[test]

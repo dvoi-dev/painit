@@ -526,6 +526,9 @@ impl WorkspaceView {
                 }
             }
             CoreCommand::Help => self.open_help(cx),
+            CoreCommand::LastTab => self.goto_last_tab(cx),
+            CoreCommand::TabSwitcher => self.open_tab_switcher(cx),
+            CoreCommand::DebugInfo => self.open_debug_info(cx),
             CoreCommand::GotoTab(index) => self.goto_tab(index, cx),
             CoreCommand::MergeFile => self.open_composer_merge(cx),
             CoreCommand::ExtractSelection => self.open_composer_extract_selection(cx),

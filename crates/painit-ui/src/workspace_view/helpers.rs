@@ -883,11 +883,13 @@ pub(super) fn overlay_focus_target(overlay: &Overlay) -> Option<FocusTarget> {
         | Overlay::Workspaces
         | Overlay::ThemeBrowser
         | Overlay::Help
+        | Overlay::DebugInfo
         | Overlay::Diagnostics
         | Overlay::EncryptedFiles
         | Overlay::CopySearchResults
         | Overlay::Composer(ComposerPrompt::ConfirmMerge { .. }) => Some(FocusTarget::Workspace),
         Overlay::Slides => Some(FocusTarget::Slides),
+        Overlay::TabSwitcher => Some(FocusTarget::TabSwitcher),
     }
 }
 

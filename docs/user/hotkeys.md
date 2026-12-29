@@ -76,6 +76,7 @@ Settings → Hotkeys or in `hotkeys.json`.
 | `F2` | Rename the active file |
 | `Mod+G` | Open graph view |
 | `Mod+1` … `Mod+8` | Go to tab 1 … 8 in the focused pane |
+| `Mod+9` | Go to the last active tab |
 | `F1` | Open Help |
 | `Esc` | Close the active overlay |
 
@@ -107,6 +108,8 @@ These keys act inside a secondary workspace window. See
 | Settings | `Up`, `Down` | Move between settings |
 | Settings | `Enter` | On the **Community plugins** page, toggle the selected plugin |
 | Palette | `Up`, `Down` | Move between rows |
+| Tab switcher | `Up`, `Down` | Move between open tabs |
+| Tab switcher | `Enter` | Switch to the selected tab |
 | Conflict notice | `Mod+1` | Reload the file from disk |
 | Conflict notice | `Mod+2` | Keep the local version |
 | Conflict notice | `Mod+3` | Save a copy |
@@ -143,7 +146,7 @@ when the desktop shell registers the action:
 | `Ctrl+Tab`, `Ctrl+PageDown` | `workspace:next-tab` |
 | `Ctrl+Shift+Tab`, `Ctrl+PageUp` | `workspace:previous-tab` |
 | `Mod+1` … `Mod+8` | `workspace:goto-tab-1` … `workspace:goto-tab-8` |
-| `Mod+9` | `workspace:goto-last-tab` (catalog default; not wired to a desktop action yet) |
+| `Mod+9` | `workspace:goto-last-tab` |
 | `F1` | `app:open-help` |
 
 Formatting, paragraph, insertion, and pipe-table catalog commands are wired to

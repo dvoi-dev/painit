@@ -122,6 +122,7 @@ mod sidebar_tags;
 mod slash_actions;
 mod spellcheck;
 mod tab_actions;
+mod tab_switcher;
 mod update_actions;
 mod vault_actions;
 mod view_state;
@@ -134,6 +135,8 @@ mod window_tabs;
 
 pub(crate) use hotkeys::core_command_action_for;
 
+#[cfg(test)]
+mod command_catalog_tests;
 #[cfg(test)]
 mod data_safety_tests;
 #[cfg(test)]
@@ -225,6 +228,9 @@ actions!(
         PaletteUp,
         PaletteDown,
         PaletteCreate,
+        TabSwitcherUp,
+        TabSwitcherDown,
+        TabSwitcherConfirm,
         SuggestAccept,
         SuggestAcceptInside,
         SuggestTyped,
@@ -749,6 +755,8 @@ pub struct WorkspaceView {
     search_copy_prefix: SearchListPrefix,
     palette_selection: usize,
     palette_scroll: gpui::ScrollHandle,
+    /// Selected row of the tab switcher overlay.
+    tab_switcher_selection: usize,
     /// Command ids the palette ran this session, most recent first.
     recent_commands: Vec<String>,
     /// The index state the embeds in Live Preview were read for.
@@ -791,6 +799,7 @@ pub struct WorkspaceView {
     conflict: Option<ConflictNotice>,
     pending_conflicts: VecDeque<ConflictNotice>,
     settings_focus: FocusHandle,
+    tab_switcher_focus: FocusHandle,
     settings_window: Option<gpui::WindowHandle<crate::settings_window::SettingsWindowView>>,
     conflict_focus: FocusHandle,
     file_tree_focus: FocusHandle,
@@ -1404,6 +1413,7 @@ impl WorkspaceView {
             search_copy_prefix: SearchListPrefix::default(),
             palette_selection: 0,
             palette_scroll: gpui::ScrollHandle::new(),
+            tab_switcher_selection: 0,
             recent_commands: Vec::new(),
             live_embeds_key: None,
             embed_cache: Rc::new(EmbedCache::new(cx.to_async())),
@@ -1432,6 +1442,7 @@ impl WorkspaceView {
             conflict: None,
             pending_conflicts: VecDeque::new(),
             settings_focus: cx.focus_handle(),
+            tab_switcher_focus: cx.focus_handle(),
             settings_window: None,
             conflict_focus: cx.focus_handle(),
             file_tree_focus: cx.focus_handle(),
@@ -1607,6 +1618,9 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::palette_up))
             .on_action(cx.listener(Self::palette_down))
             .on_action(cx.listener(Self::palette_create))
+            .on_action(cx.listener(Self::tab_switcher_up))
+            .on_action(cx.listener(Self::tab_switcher_down))
+            .on_action(cx.listener(Self::tab_switcher_confirm))
             .on_action(cx.listener(Self::suggest_accept))
             .on_action(cx.listener(Self::suggest_accept_inside))
             .on_action(cx.listener(Self::suggest_typed))

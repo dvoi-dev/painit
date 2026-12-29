@@ -72,6 +72,8 @@ pub(super) enum Overlay {
     ThemeBrowser,
     Slides,
     Help,
+    DebugInfo,
+    TabSwitcher,
     Diagnostics,
     EncryptedFiles,
     Composer(ComposerPrompt),
@@ -232,6 +234,7 @@ pub(super) enum FocusTarget {
     Graph,
     External,
     Slides,
+    TabSwitcher,
 }
 
 /// Command Palette entry.

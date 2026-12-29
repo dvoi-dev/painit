@@ -226,6 +226,8 @@ impl WorkspaceView {
             Overlay::Workspaces => self.render_workspaces(cx),
             Overlay::ThemeBrowser => self.render_theme_browser(cx),
             Overlay::Help => self.render_help(cx),
+            Overlay::DebugInfo => self.render_debug_info(cx),
+            Overlay::TabSwitcher => self.render_tab_switcher(cx),
             Overlay::Diagnostics => self.render_diagnostics(cx),
             Overlay::EncryptedFiles => self.render_encrypted_files(cx),
             Overlay::Composer(prompt) => self.render_composer_prompt(&prompt, cx),
