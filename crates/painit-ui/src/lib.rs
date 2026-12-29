@@ -46,6 +46,7 @@ pub mod editor_widgets;
 pub mod fonts;
 pub mod graph_view;
 pub mod help;
+pub mod html_export;
 pub mod icons;
 pub mod media;
 pub mod panes;
@@ -59,6 +60,7 @@ pub mod startup;
 pub mod suggest_popover;
 pub mod text_area;
 pub mod theme;
+pub mod vault_export;
 pub mod vault_files;
 pub mod wakeup;
 pub mod workspace_view;
@@ -88,6 +90,7 @@ pub use crate::session::{
 pub use crate::startup::{LinkEdit, LinkEditMode, StartupRequest};
 pub use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 pub use crate::theme::Theme;
+pub use crate::vault_export::render_vault_export;
 pub use crate::workspace_view::{AppOptions, WorkspaceView};
 
 /// Errors raised while launching the desktop interface.

@@ -70,7 +70,18 @@ impl WorkspaceView {
                 .session
                 .vault_settings()
                 .map_or_else(String::new, |settings| field.value(settings)),
-            DialogMode::InstallPlugin(_) => String::new(),
+            DialogMode::InstallPlugin(_) | DialogMode::RestoreBackup(None) => String::new(),
+            DialogMode::BackupVault => self
+                .session
+                .vault_root()
+                .map_or_else(String::new, super::backup_actions::default_backup_path),
+            DialogMode::RestoreBackup(Some(archive)) => {
+                super::backup_actions::default_restore_target(std::path::Path::new(archive))
+            }
+            DialogMode::ExportVaultHtml => self
+                .session
+                .vault_root()
+                .map_or_else(String::new, super::backup_actions::default_export_path),
         };
         self.dialog_input
             .update(cx, |input, cx| input.load_content(initial, cx));
@@ -942,7 +953,18 @@ impl WorkspaceView {
                 )
             )
         {
-            self.status = "Enter a name".to_owned();
+            self.status = if matches!(
+                self.overlay,
+                Overlay::Dialog(
+                    DialogMode::BackupVault
+                        | DialogMode::RestoreBackup(_)
+                        | DialogMode::ExportVaultHtml
+                )
+            ) {
+                "Enter a path".to_owned()
+            } else {
+                "Enter a name".to_owned()
+            };
             cx.notify();
             return;
         }
@@ -1023,6 +1045,29 @@ impl WorkspaceView {
                 self.overlay = Overlay::Settings;
                 self.pending_focus = Some(FocusTarget::Settings);
                 self.install_plugin_from_folder(PathBuf::from(value), expected, cx);
+            }
+            Overlay::Dialog(DialogMode::BackupVault) => {
+                self.start_backup_vault(value, cx);
+            }
+            Overlay::Dialog(DialogMode::RestoreBackup(None)) => {
+                let archive = PathBuf::from(&value);
+                if !archive.is_file() {
+                    self.status = format!("Backup archive not found: {}", archive.display());
+                    cx.notify();
+                    return;
+                }
+                let target = super::backup_actions::default_restore_target(&archive);
+                self.dialog_input
+                    .update(cx, |input, cx| input.load_content(target, cx));
+                self.overlay = Overlay::Dialog(DialogMode::RestoreBackup(Some(value)));
+                self.pending_focus = Some(FocusTarget::Dialog);
+                cx.notify();
+            }
+            Overlay::Dialog(DialogMode::RestoreBackup(Some(archive))) => {
+                self.start_restore_backup(PathBuf::from(archive), PathBuf::from(value), cx);
+            }
+            Overlay::Dialog(DialogMode::ExportVaultHtml) => {
+                self.start_export_vault_html(PathBuf::from(value), cx);
             }
             Overlay::None
             | Overlay::Welcome

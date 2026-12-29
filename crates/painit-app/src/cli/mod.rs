@@ -13,3 +13,4 @@ pub(crate) mod instance;
 pub(crate) mod mcp;
 pub(crate) mod target;
 pub(crate) mod uri;
+pub(crate) mod vault_archive;

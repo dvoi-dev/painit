@@ -473,6 +473,9 @@ impl WorkspaceView {
             CoreCommand::ExportCanvasImage => self.export_active_canvas(cx),
             CoreCommand::ExportPdf => self.export_active_pdf(cx),
             CoreCommand::ExportHtml => self.export_active_html(cx),
+            CoreCommand::BackupVault => self.open_backup_vault_dialog(cx),
+            CoreCommand::RestoreBackup => self.open_restore_backup_dialog(cx),
+            CoreCommand::ExportVaultHtml => self.open_export_vault_html_dialog(cx),
             CoreCommand::WebClip => self.clip_web_note(cx),
             CoreCommand::RevealActiveFile => self.reveal_active_file(cx),
             CoreCommand::CopyVaultPath => {

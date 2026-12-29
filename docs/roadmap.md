@@ -10,11 +10,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - `painit plugin new` scaffold, hot reload during development, and installing plugins from a ZIP or URL
 
-## Backup and Export
-
-- Vault backup as a ZIP archive with restore
-- Static HTML export of the whole vault
-
 ## Bases
 
 - Chart view for Bases
@@ -32,7 +27,7 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 ## Suggested Order & Dependencies
 
 1. **Linux Release & Stability:** Wayland/X11 manual check (owner).
-2. **Non-UI features:** snippet packs, plugin development, and backup and export.
+2. **Non-UI features:** snippet packs and plugin development.
 3. **Accessibility:** keyboard focus and screen reader support, before new UI surfaces land.
 4. **UI features:** the Bases chart view.
 5. **Localized interface:** German first, once the strings of the features above exist.

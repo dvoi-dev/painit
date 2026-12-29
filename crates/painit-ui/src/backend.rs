@@ -610,6 +610,12 @@ pub enum BackendError {
         /// Human-readable explanation of the failure.
         message: String,
     },
+    /// A vault backup, restore, or static HTML export failed.
+    #[error("{message}")]
+    Archive {
+        /// Human-readable explanation of the failure.
+        message: String,
+    },
 }
 
 impl From<VaultError> for BackendError {
@@ -1626,6 +1632,60 @@ pub trait UiBackend: Send + Sync + 'static {
         Ok(None)
     }
 
+    /// Writes a ZIP backup of the vault at `root` to `archive`.
+    ///
+    /// The default reports the feature as unavailable so headless test
+    /// backends keep working.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Archive`] when the vault cannot be read or the
+    /// archive cannot be written.
+    fn backup_vault(
+        &self,
+        _root: &Path,
+        _archive: &Path,
+    ) -> Result<painit_core::BackupSummary, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "vault backup",
+        })
+    }
+
+    /// Restores a ZIP backup into `target`, which must be missing or empty.
+    ///
+    /// The default reports the feature as unavailable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Archive`] when the archive is damaged, unsafe,
+    /// or the target is not empty.
+    fn restore_backup(
+        &self,
+        _archive: &Path,
+        _target: &Path,
+    ) -> Result<painit_core::RestoreSummary, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "vault restore",
+        })
+    }
+
+    /// Renders the vault at `root` to a static HTML export in `target`.
+    ///
+    /// The default reports the feature as unavailable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError::Archive`] when the vault cannot be read, the
+    /// target is not empty, or the files cannot be written.
+    fn export_vault_html(
+        &self,
+        _root: &Path,
+        _target: &Path,
+    ) -> Result<painit_core::VaultExportSummary, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "vault HTML export",
+        })
+    }
 }
 
 #[cfg(test)]

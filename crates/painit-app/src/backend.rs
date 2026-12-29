@@ -1809,6 +1809,33 @@ impl UiBackend for DesktopBackend {
     ) -> Result<Option<String>, BackendError> {
         painit_platform::git_file_at_revision(root, path, revision).map_err(platform_error)
     }
+
+    fn backup_vault(
+        &self,
+        root: &Path,
+        archive: &Path,
+    ) -> Result<painit_core::BackupSummary, BackendError> {
+        painit_platform::create_backup(root, archive).map_err(platform_error)
+    }
+
+    fn restore_backup(
+        &self,
+        archive: &Path,
+        target: &Path,
+    ) -> Result<painit_core::RestoreSummary, BackendError> {
+        painit_platform::restore_backup(archive, target).map_err(platform_error)
+    }
+
+    fn export_vault_html(
+        &self,
+        root: &Path,
+        target: &Path,
+    ) -> Result<painit_core::VaultExportSummary, BackendError> {
+        let input = painit_platform::read_vault_export_input(root).map_err(platform_error)?;
+        let pages = painit_ui::render_vault_export(&input);
+        painit_platform::write_vault_export(root, target, &pages, &input.attachments)
+            .map_err(platform_error)
+    }
 }
 
 /// Watcher adapter implementing the UI change-feed port.
@@ -2160,6 +2187,9 @@ fn platform_error(error: PlatformError) -> BackendError {
         PlatformError::Download { message } => BackendError::Download { message },
         PlatformError::UnsupportedDesktopFeature { feature } => {
             BackendError::Unsupported { feature }
+        }
+        PlatformError::Backup { message } | PlatformError::VaultExport { message } => {
+            BackendError::Archive { message }
         }
     }
 }

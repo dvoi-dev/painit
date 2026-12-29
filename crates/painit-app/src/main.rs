@@ -49,6 +49,9 @@ fn run() -> anyhow::Result<()> {
     if let Some(result) = cli::agent::run_subcommand(&raw_args) {
         return result;
     }
+    if let Some(result) = cli::vault_archive::run_subcommand(&raw_args) {
+        return result;
+    }
     // A restarted instance waits for the process it replaces to release the
     // single-instance socket before it can take over.
     painit_platform::wait_for_restart_parent();

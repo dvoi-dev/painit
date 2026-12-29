@@ -51,6 +51,9 @@ painit --note "Daily/2026-12-09"
 painit "painit://open?file=Daily%2F2026-12-09"
 painit --search "tag:project"
 painit capture "Call the bank tomorrow"
+painit backup ~/backups/vault.zip --vault ~/Vault
+painit restore ~/backups/vault.zip ~/Vault-restored
+painit export-html ~/Vault-html --vault ~/Vault
 painit --help
 ```
 

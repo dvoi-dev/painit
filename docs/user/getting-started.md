@@ -211,6 +211,9 @@ paragraphs, lists, tables, callouts, code blocks, footnotes, links, and
 highlights are rendered with HTML escaping; raw HTML script payloads are not
 emitted and unsafe link schemes become plain text.
 
+To export the whole vault as linked HTML pages, or to back up and restore the
+vault as a ZIP archive, see [Backup and export](backup-and-export.md).
+
 **Web clipper: Create note from URL or clipboard HTML** (`painit:web-clip`)
 converts copied rich HTML directly into a new Markdown note, or fetches an
 `http(s)` URL on the clipboard, converts the page body to Markdown, and appends

@@ -67,6 +67,7 @@ mod attachments;
 mod audio_actions;
 mod autosave;
 mod backlinks_model;
+mod backup_actions;
 mod click_actions;
 mod composer_actions;
 mod core_command;
@@ -135,6 +136,8 @@ mod window_tabs;
 
 pub(crate) use hotkeys::core_command_action_for;
 
+#[cfg(test)]
+mod backup_tests;
 #[cfg(test)]
 mod command_catalog_tests;
 #[cfg(test)]

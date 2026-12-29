@@ -262,6 +262,18 @@ fn audio_pdf_and_tab_close_commands_map_to_core_actions() {
         Some(CoreCommand::ExportHtml)
     );
     assert_eq!(
+        core_command_for("painit:backup-vault"),
+        Some(CoreCommand::BackupVault)
+    );
+    assert_eq!(
+        core_command_for("painit:restore-backup"),
+        Some(CoreCommand::RestoreBackup)
+    );
+    assert_eq!(
+        core_command_for("painit:export-vault-html"),
+        Some(CoreCommand::ExportVaultHtml)
+    );
+    assert_eq!(
         core_command_for("painit:web-clip"),
         Some(CoreCommand::WebClip)
     );

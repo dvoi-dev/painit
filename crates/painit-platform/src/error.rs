@@ -88,6 +88,18 @@ pub enum PlatformError {
         /// Human-readable feature name.
         feature: &'static str,
     },
+    /// A vault backup could not be written or restored.
+    #[error("{message}")]
+    Backup {
+        /// Human-readable explanation of the failure.
+        message: String,
+    },
+    /// A static HTML export could not be written.
+    #[error("{message}")]
+    VaultExport {
+        /// Human-readable explanation of the failure.
+        message: String,
+    },
 }
 
 impl PlatformError {

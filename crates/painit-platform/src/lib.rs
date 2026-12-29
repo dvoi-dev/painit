@@ -14,6 +14,7 @@
 //! worker, never from a GPUI render callback and never inside an `async fn`.
 
 pub mod audio;
+pub mod backup;
 pub mod clipboard;
 pub mod crash_report;
 pub mod desktop_env;
@@ -36,10 +37,12 @@ pub mod trash;
 pub mod update;
 pub mod update_notes;
 pub mod vault_config;
+pub mod vault_export;
 pub mod watcher;
 pub mod window_state;
 
 pub use audio::{AudioHost, AudioPlaybackStatus, AudioRecording, audio_duration};
+pub use backup::{create_backup, restore_backup};
 pub use clipboard::{
     ClipboardFormat, parse_uri_list, read_clipboard_files, read_clipboard_html, read_clipboard_text,
 };
@@ -111,6 +114,7 @@ pub use vault_config::{
     write_types_config, write_vault_config, write_workspace_config, write_workspaces_config,
     write_zk_prefixer_config,
 };
+pub use vault_export::{read_vault_export_input, write_vault_export};
 pub use watcher::{VaultWatcher, WatcherOptions};
 pub use window_state::{
     WINDOW_STATE_DIRECTORY, load_window_state, save_window_state, window_state_path,

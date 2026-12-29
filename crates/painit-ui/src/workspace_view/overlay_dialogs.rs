@@ -546,6 +546,21 @@ impl WorkspaceView {
                 "Update plugin",
                 "Path to a folder containing plugin.toml; an installed plugin with the same id is replaced",
             ),
+            DialogMode::BackupVault => (
+                "Back up vault",
+                "Path for the ZIP archive; it must be outside the vault folder",
+            ),
+            DialogMode::RestoreBackup(None) => {
+                ("Restore backup", "Path to a painit backup ZIP archive")
+            }
+            DialogMode::RestoreBackup(Some(_)) => (
+                "Restore backup",
+                "Folder to restore into; it must be missing or empty",
+            ),
+            DialogMode::ExportVaultHtml => (
+                "Export vault to HTML",
+                "Folder for the exported pages; it must be missing or empty",
+            ),
         };
         self.style_modal_card(div().id("dialog-card"), 480.0)
             .gap(px(12.0))
@@ -595,6 +610,10 @@ impl WorkspaceView {
                             DialogMode::SaveWorkspace | DialogMode::SettingText(_) => "Save",
                             DialogMode::InstallPlugin(None) => "Install",
                             DialogMode::InstallPlugin(Some(_)) => "Update",
+                            DialogMode::BackupVault => "Back up",
+                            DialogMode::RestoreBackup(None) => "Next",
+                            DialogMode::RestoreBackup(Some(_)) => "Restore",
+                            DialogMode::ExportVaultHtml => "Export",
                         },
                         ButtonTone::Primary,
                         cx.listener(Self::confirm_dialog_clicked),

@@ -275,6 +275,10 @@ painit:toggle-typewriter-mode
 painit:toggle-plugins
 # Added by painit: standalone HTML export.
 painit:export-html
+# Added by painit: vault backup, restore, and static HTML export.
+painit:backup-vault
+painit:restore-backup
+painit:export-vault-html
 # Added by painit: web clipper from clipboard HTML or URL.
 painit:web-clip
 # Added by painit: sidebar local graph linked view.

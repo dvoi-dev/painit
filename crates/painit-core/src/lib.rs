@@ -6,6 +6,7 @@
 //! [`workspace`], [`index`], and [`markdown`].
 
 pub mod attachments;
+pub mod backup;
 pub mod bases;
 pub mod canvas;
 pub mod commands;
@@ -39,9 +40,13 @@ pub mod templates;
 pub mod text;
 pub mod update_notes;
 pub mod vault;
+pub mod vault_export;
 pub mod window_state;
 pub mod workspace;
 
+pub use backup::{
+    BACKUP_EXTENSION, BackupError, BackupSummary, RestoreSummary, ZipEntry, ZipReader, ZipWriter,
+};
 pub use conflict::{
     ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, notes_linking_into, notes_linking_to,
     plan_folder_move, plan_link_redirect, plan_rename,
@@ -110,6 +115,10 @@ pub use spellcheck::{
     dictionary_name, markdown_skip_ranges, misspellings, words,
 };
 pub use vault::Vault;
+pub use vault_export::{
+    VaultExportInput, VaultExportNote, VaultExportPage, VaultExportSummary, html_path_for_note,
+    relative_href,
+};
 pub use window_state::{FloatingWindowState, VaultWindowState, WindowGeometry};
 pub use workspace::{
     CursorPosition, DirtyState, EditHistory, Pane, PaneId, PaneNode, SplitAxis, SplitContainer,

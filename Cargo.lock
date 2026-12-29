@@ -5113,8 +5113,10 @@ dependencies = [
 name = "painit-core"
 version = "0.16.10"
 dependencies = [
+ "crc32fast",
  "encoding_rs",
  "fancy-regex 0.21.0",
+ "flate2",
  "html5ever",
  "indexmap",
  "jiff 0.2.46",

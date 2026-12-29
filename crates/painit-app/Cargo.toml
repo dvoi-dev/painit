@@ -34,3 +34,7 @@ wat = "=1.264.0"
 [[test]]
 name = "app_e2e_session"
 path = "../../tests/app_e2e_session.rs"
+
+[[test]]
+name = "vault_archive_e2e"
+path = "../../tests/vault_archive_e2e.rs"

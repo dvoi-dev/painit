@@ -94,6 +94,12 @@ pub(crate) struct MemoryBackend {
     pub(super) decrypt_folder_calls: Mutex<Vec<String>>,
     pub(crate) spellcheck_dictionaries: Mutex<Vec<DictionaryInfo>>,
     pub(crate) spellcheck_files: Mutex<BTreeMap<String, DictionaryFiles>>,
+    pub(crate) backup_result: Mutex<Option<Result<painit_core::BackupSummary, String>>>,
+    pub(crate) restore_result: Mutex<Option<Result<painit_core::RestoreSummary, String>>>,
+    pub(crate) export_result: Mutex<Option<Result<painit_core::VaultExportSummary, String>>>,
+    pub(crate) backup_calls: Mutex<Vec<(String, String)>>,
+    pub(crate) restore_calls: Mutex<Vec<(String, String)>>,
+    pub(crate) export_calls: Mutex<Vec<(String, String)>>,
 }
 
 impl MemoryBackend {
@@ -1283,6 +1289,65 @@ impl UiBackend for MemoryBackend {
         match result {
             Some(result) => result.map_err(|message| BackendError::Encryption { message }),
             None => Ok(vec!["secret.md".to_owned()]),
+        }
+    }
+
+    fn backup_vault(
+        &self,
+        root: &Path,
+        archive: &Path,
+    ) -> Result<painit_core::BackupSummary, BackendError> {
+        self.backup_calls
+            .lock()
+            .unwrap()
+            .push((root.display().to_string(), archive.display().to_string()));
+        let result = self.backup_result.lock().unwrap().clone();
+        match result {
+            Some(result) => result.map_err(|message| BackendError::Archive { message }),
+            None => Ok(painit_core::BackupSummary {
+                files: 2,
+                bytes: 20,
+                archive_bytes: 12,
+            }),
+        }
+    }
+
+    fn restore_backup(
+        &self,
+        archive: &Path,
+        target: &Path,
+    ) -> Result<painit_core::RestoreSummary, BackendError> {
+        self.restore_calls
+            .lock()
+            .unwrap()
+            .push((archive.display().to_string(), target.display().to_string()));
+        let result = self.restore_result.lock().unwrap().clone();
+        match result {
+            Some(result) => result.map_err(|message| BackendError::Archive { message }),
+            None => Ok(painit_core::RestoreSummary {
+                files: 2,
+                bytes: 20,
+            }),
+        }
+    }
+
+    fn export_vault_html(
+        &self,
+        root: &Path,
+        target: &Path,
+    ) -> Result<painit_core::VaultExportSummary, BackendError> {
+        self.export_calls
+            .lock()
+            .unwrap()
+            .push((root.display().to_string(), target.display().to_string()));
+        let result = self.export_result.lock().unwrap().clone();
+        match result {
+            Some(result) => result.map_err(|message| BackendError::Archive { message }),
+            None => Ok(painit_core::VaultExportSummary {
+                pages: 3,
+                attachments: 1,
+                bytes: 100,
+            }),
         }
     }
 }

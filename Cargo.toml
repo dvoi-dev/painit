@@ -99,6 +99,7 @@ rustls-native-certs = "0.8"
 semver = "1.0"
 sha2 = "0.10"
 flate2 = "1.1"
+crc32fast = "1.5"
 tar = "0.4"
 
 [workspace.lints.rust]

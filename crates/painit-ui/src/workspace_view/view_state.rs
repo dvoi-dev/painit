@@ -182,6 +182,10 @@ pub(super) enum DialogMode {
     SaveWorkspace,
     SettingText(SettingText),
     InstallPlugin(Option<PluginId>),
+    BackupVault,
+    /// Restore a backup: the archive path once chosen, then the target folder.
+    RestoreBackup(Option<String>),
+    ExportVaultHtml,
 }
 
 /// Surface where an inline rename editor is anchored.

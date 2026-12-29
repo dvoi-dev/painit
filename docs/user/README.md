@@ -19,6 +19,7 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 | [Themes and CSS snippets](themes.md) | Installing vault themes, writing theme CSS, and toggling CSS snippets |
 | [The Files pane](files.md) | File explorer sorting, creation, copy paths, search in folder, and open/reveal actions |
 | [Vaults, diagnostics, and encryption](vaults.md) | Switching vaults, recent-vault list, vault health check, and age encryption for notes and folders |
+| [Backup and export](backup-and-export.md) | ZIP vault backup and restore, whole-vault static HTML export, and the matching CLI commands |
 | [Editing notes](editing.md) | Source mode, Reading view, Live Preview, smart lists, tables, and Vim mode |
 | [Popout windows](popouts.md) | Opening a note in its own window and which views stay in the main window |
 | [Workspace windows](windows.md) | Multiple tabbed workspaces, split panes, and moving tabs between windows |
