@@ -123,3 +123,6 @@ viewer already has for links.
 ### Follow-Up Actions
 - [ ] Move the sidecar when PDF files become renameable.
 - [ ] Consider refreshing annotations when the sidecar changes on disk.
+- [ ] Remove the sidecar when the last annotation is deleted.
+- [ ] Reconcile two windows on the same vault; today the last save wins and
+  can drop the other window's annotations.

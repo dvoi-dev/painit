@@ -1671,6 +1671,10 @@ impl PdfView {
                 self.annotation_error = loaded.annotation_error;
                 self.annotation_rects.clear();
                 self.editing_note = None;
+                if self.annotation_error.is_some() {
+                    self.annotations_open = true;
+                    self.pages_open = false;
+                }
                 self.status = None;
                 if self.find_open && !self.find_query.trim().is_empty() {
                     self.spawn_find(cx);
@@ -5019,6 +5023,7 @@ mod tests {
         view.read_with(cx, |view, _| {
             assert!(view.annotations.annotations.is_empty());
             assert!(view.annotation_error.is_some());
+            assert!(view.annotations_open, "the error is shown in the sidebar");
         });
     }
 
