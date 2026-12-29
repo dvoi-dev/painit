@@ -49,12 +49,15 @@ impl WorkspaceView {
                     }
                 }
             }
+            self.invalidate_canvas_previews(&outcome.changed_paths, cx);
             if reload_active {
                 self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
             }
+            self.status = self.session.status().to_owned();
             self.sync_file_selection();
             self.sync_workspace_windows_from_session(cx);
             self.schedule_index_cache_flush(cx);
+            cx.notify();
         }
         outcome.handled
     }

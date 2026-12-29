@@ -382,19 +382,20 @@ const CAPTURE_NAME_LIMIT: usize = 60;
 /// and filename-reserved characters. An existing file gets a numbered suffix
 /// so capture never changes a note that is already there.
 fn quick_capture_note(vault: &Path, text: &str) -> Result<NotePath, String> {
-    let base = capture_title(text);
+    let title = capture_title(text);
+    let stem = painit_core::strip_markdown_extension(&title);
     for suffix in 1_u32..=1000 {
         let candidate = if suffix == 1 {
-            format!("{base}.md")
+            note_file_name(title.clone())
         } else {
-            format!("{base} {suffix}.md")
+            format!("{stem} {suffix}.md")
         };
         let note = writable_note(&candidate)?;
         if std::fs::symlink_metadata(vault.join(note.as_str())).is_err() {
             return Ok(note);
         }
     }
-    Err(format!("could not find a free note name for `{base}`"))
+    Err(format!("could not find a free note name for `{title}`"))
 }
 
 /// A filename stem from captured text, or `Capture` when nothing usable is left.
@@ -650,6 +651,25 @@ mod tests {
             std::fs::read_to_string(vault.join("Buy milk 2.md")).expect("written"),
             "Buy milk"
         );
+    }
+
+    #[test]
+    fn quick_capture_keeps_a_markdown_extension_and_suffixes_the_stem() {
+        let directory = tempfile::tempdir().expect("a temp dir");
+        let vault = directory.path().join("Notes");
+        std::fs::create_dir_all(&vault).expect("a vault");
+        let request = apply(&vault, "Notes", "painit://new?text=notes.md")
+            .expect("resolves")
+            .expect("a request");
+        assert_eq!(request.note.as_deref(), Some("notes.md"));
+        assert_eq!(
+            std::fs::read_to_string(vault.join("notes.md")).expect("written"),
+            "notes.md"
+        );
+        let request = apply(&vault, "Notes", "painit://new?text=notes.md")
+            .expect("resolves")
+            .expect("a request");
+        assert_eq!(request.note.as_deref(), Some("notes 2.md"));
     }
 
     #[test]

@@ -855,16 +855,17 @@ pub(crate) fn usage() -> String {
          \u{20}                                          set a frontmatter property (opt-in per vault)\n\
          \u{20} painit property remove [options] <note> <key>\n\
          \u{20}                                          remove a frontmatter property (opt-in per vault)\n\
-         \u{20} painit capture [options] <text>        create a note from text\n\
+         \u{20} painit capture [options] <text>        create a note from text (also: painit new)\n\
          \u{20} painit mcp [options]                   MCP server on stdio for AI agents\n\
          \n\
-         These commands talk to the painit window that is already running and use its live\n\
-         index; they fail when painit is not running. The window is chosen by --vault or the\n\
-         most recently used open vault.\n\
+         The query, write, and mcp commands talk to the painit window that is already running\n\
+         and use its live index; they fail when painit is not running. capture and new hand a\n\
+         quick-capture URI to the running window, or launch painit when none is open. The\n\
+         window is chosen by --vault or the most recently used open vault.\n\
          \n\
          Options:\n\
          \u{20} --vault <path|name>   open vault folder, or its folder name\n\
-         \u{20} --json                print the structured result as JSON\n\
+         \u{20} --json                query and write commands: print the result as JSON\n\
          \u{20} --tag <tag>           search: require a tag (repeatable)\n\
          \u{20} --limit <n>           search: maximum hits, default 50, 0 for unlimited\n\
          \u{20} --case-sensitive      search: match case\n\
@@ -872,7 +873,7 @@ pub(crate) fn usage() -> String {
          \u{20} --content <text>      create, append, update: note text\n\
          \u{20} --property <key=value> create: set a frontmatter property (repeatable)\n\
          \u{20} --dry-run             write commands: report the change without writing\n\
-         \u{20} -h, --help            print this help\n",
+         \u{20} -h, --help            print this help (capture takes only --vault and --help)\n",
         args_version()
     )
 }

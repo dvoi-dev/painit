@@ -4574,3 +4574,70 @@ fn sidebar_local_graph_follows_the_active_note_and_persists_shown(cx: &mut gpui:
         assert_eq!(shown, Some(true));
     });
 }
+
+#[gpui::test]
+fn an_agent_write_refreshes_the_editor_and_status(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::WorkspaceView;
+
+    let settings = VaultSettings {
+        app: painit_core::settings::AppConfig {
+            cli_enabled: Some(true),
+            cli_write_enabled: Some(true),
+            ..painit_core::settings::AppConfig::default()
+        },
+        ..VaultSettings::default()
+    };
+    let (memory, mut session) = session_with(&[("note.md", "old\n")], settings);
+    memory.disable_watcher();
+    let note = NoteId::new("note.md").expect("note id");
+    let _tab = session.open_note(note.clone()).expect("open note");
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view.sync_editor(super::EditorSyncMode::ForceReloadActive, cx);
+        view
+    });
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.editor.read(cx).content(), "old\n");
+    });
+
+    let queue = crate::agent::queue();
+    let worker_queue = std::sync::Arc::clone(&queue);
+    let worker = std::thread::spawn(move || {
+        crate::agent::submit(
+            &worker_queue,
+            crate::agent::AgentRequest::new(
+                "append_note".to_owned(),
+                serde_json::json!({"note": "note", "content": "new\n"}),
+            ),
+        )
+    });
+    let mut drained = 0;
+    for _ in 0..200 {
+        drained += view.update(cx, |view, cx| view.drain_agent_requests(&queue, cx));
+        if drained > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let response = worker.join().expect("worker").expect("answered");
+    assert!(response.ok, "{:?}", response.error);
+    assert!(drained > 0);
+    cx.run_until_parked();
+    view.read_with(cx, |view, cx| {
+        assert_eq!(view.editor.read(cx).content(), "old\nnew\n");
+        assert_eq!(
+            view.session.note_content(&note).map(str::to_owned),
+            Some("old\nnew\n".to_owned())
+        );
+        assert_eq!(view.status, "Wrote note.md");
+        assert_eq!(view.session.status(), "Wrote note.md");
+    });
+}
