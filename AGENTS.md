@@ -33,6 +33,7 @@ This file is the entry point for agents and contributors. The rules left here ar
 - Behavior changes count as done when a test or a real run exercises them. Cover the normal path, edge cases, and errors, and add a regression test for a bug fix. Measure before and after for a speedup claim.
 - Rust rules are in [engineering-standards.md](docs/rules/engineering-standards.md); crate boundaries are in [architecture/overview.md](docs/architecture/overview.md).
 - Run `./scripts/check-repo.sh` after your final edit. CI is the source of truth for fmt, clippy, tests, and `cargo deny`.
+- Batch builds and tests instead of running one per edit, and route them: `justrust test` locally (`--local="..."`), `justrust check`, `build`, and `clippy` hosted (`--remote`). Details in [Build and test rhythm](docs/rules/engineering-standards.md#build-and-test-rhythm).
 - Commit messages follow [Conventional Commits](docs/rules/workflow-and-git.md#commits-and-pr-titles); releases derive their version from them.
 
 ## Read More

@@ -42,6 +42,28 @@ cargo deny check
 
 CI runs the same checks on Ubuntu, plus a RustSec audit and the 5,000-note budget test. Windows and macOS are not covered by CI.
 
+### Build and test rhythm
+
+Compiling is the slowest thing an agent does in this repository, so run fewer of them, not weaker ones.
+
+- Batch edits. Finish the change (code, tests, docs) before the first compile.
+- Find type errors with `justrust check -p <crate>`; it is cheaper than `justrust test`.
+- Run only the tests for the code you touched, once per batch, for example `justrust test -p painit-ui --lib snippet`.
+- Do not rerun a command that already passed when nothing changed since. `justrust` also reuses an identical passing run on its own.
+- Format once before you commit (`cargo fmt --all`), not after every edit.
+- Run `./scripts/check-repo.sh` and `justrust test --workspace --all-targets` once, after the final edit.
+
+Where compiles run: tests locally, everything else hosted. State it on the command line, because `justrust` has no per-subcommand default:
+
+```bash
+justrust test --local="tests run locally" -p painit-ui --lib
+justrust check --remote -p painit-ui
+justrust build --remote --release
+justrust clippy --remote --workspace --all-targets
+```
+
+Jcode users can enforce both habits: [`scripts/jcode_build_gate.py`](../../scripts/README.md) is a `pre_tool` hook that adds the routing flag and refuses a compile or test run that would repeat the last one.
+
 ## Dependencies
 
 [deny.toml](../../deny.toml) is the source of truth for allowed licenses, crate sources, and ignored advisories. A shim in `vendor/` is fine for a verified upstream breakage.
