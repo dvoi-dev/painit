@@ -25,13 +25,20 @@ impl WorkspaceView {
             return;
         }
         let current = workspace.focused_tab().map(Tab::id);
-        self.tab_switcher_selection = workspace
+        let selection = workspace
             .tabs()
             .position(|tab| Some(tab.id()) == current)
             .unwrap_or(0);
+        self.select_tab_switcher_row(selection);
         self.overlay = Overlay::TabSwitcher;
         self.pending_focus = Some(FocusTarget::TabSwitcher);
         cx.notify();
+    }
+
+    /// Selects a tab switcher row and scrolls it into view.
+    pub(super) fn select_tab_switcher_row(&mut self, index: usize) {
+        self.tab_switcher_selection = index;
+        self.tab_switcher_scroll.scroll_to_item(index);
     }
 
     pub(super) fn tab_switcher_rows(&self) -> Vec<TabSwitcherRow> {
@@ -68,7 +75,7 @@ impl WorkspaceView {
         if !matches!(self.overlay, Overlay::TabSwitcher) {
             return;
         }
-        self.tab_switcher_selection = self.tab_switcher_selection.saturating_sub(1);
+        self.select_tab_switcher_row(self.tab_switcher_selection.saturating_sub(1));
         cx.notify();
     }
 
@@ -83,10 +90,11 @@ impl WorkspaceView {
         }
         let count = self.session.workspace().tab_count();
         if count > 0 {
-            self.tab_switcher_selection = self
+            let next = self
                 .tab_switcher_selection
                 .saturating_add(1)
                 .min(count.saturating_sub(1));
+            self.select_tab_switcher_row(next);
         }
         cx.notify();
     }
@@ -117,6 +125,7 @@ impl WorkspaceView {
             .flex_col()
             .max_h(px(420.0))
             .overflow_y_scroll()
+            .track_scroll(&self.tab_switcher_scroll)
             .px(px(6.0))
             .py(px(6.0))
             .gap(px(2.0));

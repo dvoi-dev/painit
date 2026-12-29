@@ -79,6 +79,41 @@ fn tab_switcher_needs_an_open_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_tab_switcher_scrolls_to_the_selected_row(cx: &mut TestAppContext) {
+    const NAMES: [&str; 16] = [
+        "n00.md", "n01.md", "n02.md", "n03.md", "n04.md", "n05.md", "n06.md", "n07.md", "n08.md",
+        "n09.md", "n10.md", "n11.md", "n12.md", "n13.md", "n14.md", "n15.md",
+    ];
+    let notes: Vec<(&str, &str)> = NAMES.iter().map(|name| (*name, "body\n")).collect();
+    let (view, _) = setup(cx, &notes);
+    for name in NAMES.iter().skip(1) {
+        view.update(cx, |view, cx| {
+            view.open_note_in_new_tab(NoteId::new(*name).expect("note id"), cx);
+        });
+    }
+    let shown = view.clone();
+    let window = cx.add_window(|_, _| Shown(shown));
+    let mut window = VisualTestContext::from_window(window.into(), cx);
+    view.update(&mut window, |view, cx| {
+        view.goto_tab(1, cx);
+        view.open_tab_switcher(cx);
+    });
+    window.run_until_parked();
+    let offset = |window: &VisualTestContext| {
+        view.read_with(window, |view, _| {
+            f32::from(view.tab_switcher_scroll.offset().y)
+        })
+    };
+    assert!(offset(&window).abs() < 1.0);
+    view.update(&mut window, |view, cx| {
+        view.select_tab_switcher_row(15);
+        cx.notify();
+    });
+    window.run_until_parked();
+    assert!(offset(&window) < -100.0);
+}
+
+#[gpui::test]
 fn debug_info_dialog_reports_the_app_and_vault(cx: &mut TestAppContext) {
     let (view, _) = setup(cx, &[("a.md", "A\n")]);
     view.update(cx, |view, cx| {

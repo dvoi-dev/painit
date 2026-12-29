@@ -757,6 +757,8 @@ pub struct WorkspaceView {
     palette_scroll: gpui::ScrollHandle,
     /// Selected row of the tab switcher overlay.
     tab_switcher_selection: usize,
+    /// Scroll position of the tab switcher list.
+    tab_switcher_scroll: gpui::ScrollHandle,
     /// Command ids the palette ran this session, most recent first.
     recent_commands: Vec<String>,
     /// The index state the embeds in Live Preview were read for.
@@ -1417,6 +1419,7 @@ impl WorkspaceView {
             palette_selection: 0,
             palette_scroll: gpui::ScrollHandle::new(),
             tab_switcher_selection: 0,
+            tab_switcher_scroll: gpui::ScrollHandle::new(),
             recent_commands: Vec::new(),
             live_embeds_key: None,
             embed_cache: Rc::new(EmbedCache::new(cx.to_async())),
