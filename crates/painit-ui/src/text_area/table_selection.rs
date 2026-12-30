@@ -6,7 +6,7 @@
 //! as tab-separated text, and the table commands remove every row or column
 //! the block covers.
 
-use painit_core::text::table::{self, CellRange, CellStep, TableAt};
+use painit_core::text::table::{self, CellRange, CellStep, TableAt, TableEdit};
 
 use super::*;
 
@@ -189,17 +189,30 @@ impl TextArea {
             cx.notify();
             return true;
         };
+        self.apply_table_selection_edit(&at, edit, true, cx);
+        true
+    }
+
+    /// Applies a prepared table edit as one undo step, keeping the cell
+    /// block when `keep_selection` is set.
+    pub(super) fn apply_table_selection_edit(
+        &mut self,
+        at: &TableAt,
+        edit: TableEdit,
+        keep_selection: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let selection = self.table_selection;
-        let changed = self.buffer.core.apply_table_edit(&at, edit);
+        let changed = self.buffer.core.apply_table_edit(at, edit);
         if changed {
             self.buffer.shaped_cache.reset(self.buffer.line_count());
             self.buffer.marked_range = None;
             self.buffer.reveal = RevealRequest::EnsureCaretVisible;
             self.emit_changed(cx);
         }
-        self.table_selection = selection;
+        self.table_selection = if keep_selection { selection } else { None };
         cx.notify();
-        true
+        changed
     }
 
     /// Copies the selected cell block as tab-separated text.

@@ -64,7 +64,8 @@ the document), `Delete` or `Backspace` empties the selected cells, and
 `Ctrl+C` copies them as tab-separated text. Right-click a cell block to clear
 its cells or delete the rows and columns it covers. Backspace and Delete stop
 at the cell edge when no block is selected, and typing `|` in a cell escapes
-it as `\|`.
+it as `\|`. Pasting while a block is selected inserts at the caret's cell
+rather than filling the block.
 
 Long lines wrap to the editor width, and wrapped list items line up with their
 text. When Live Preview is off, the editor is plain Markdown with line numbers

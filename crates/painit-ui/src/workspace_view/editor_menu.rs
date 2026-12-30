@@ -883,6 +883,7 @@ impl WorkspaceView {
     }
 
     fn render_table_submenu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let block = self.editor.read(cx).has_table_cell_selection();
         let cell_items = [TableMenuItem {
             id: "editor-table-cell-clear",
             glyph: IconName::SquareDashed,
@@ -923,7 +924,7 @@ impl WorkspaceView {
             TableMenuItem {
                 id: "editor-table-row-delete",
                 glyph: IconName::Trash2,
-                label: "Delete row",
+                label: if block { "Delete rows" } else { "Delete row" },
                 command: painit_core::text::TableCommand::RowDelete,
             },
         ];
@@ -961,7 +962,11 @@ impl WorkspaceView {
             TableMenuItem {
                 id: "editor-table-column-delete",
                 glyph: IconName::Trash2,
-                label: "Delete column",
+                label: if block {
+                    "Delete columns"
+                } else {
+                    "Delete column"
+                },
                 command: painit_core::text::TableCommand::ColDelete,
             },
         ];
@@ -1125,6 +1130,11 @@ impl WorkspaceView {
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let id: ElementId = id.into();
+        let debug_selector = match &id {
+            ElementId::Name(name) => Some(name.clone()),
+            _ => None,
+        };
         let theme = self.theme;
         let enabled = matches!(state, MenuItemState::Enabled);
         let (text_color, icon_color) = if enabled {
@@ -1132,7 +1142,7 @@ impl WorkspaceView {
         } else {
             (theme.faint, theme.faint)
         };
-        let row = div()
+        let mut row = div()
             .id(id)
             .h(px(MENU_ROW_HEIGHT))
             .px(px(MENU_ITEM_PADDING_X))
@@ -1153,6 +1163,9 @@ impl WorkspaceView {
                     .text_ellipsis()
                     .child(label.into()),
             );
+        if let Some(name) = debug_selector {
+            row = row.debug_selector(move || name.to_string());
+        }
         if !enabled {
             return row.into_any_element();
         }

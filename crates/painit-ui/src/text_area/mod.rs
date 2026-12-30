@@ -1548,21 +1548,12 @@ impl TextArea {
                 cx.notify();
                 return false;
             };
-            let selection = self.table_selection;
-            let changed = self.buffer.core.apply_table_edit(&at, edit);
-            if changed {
-                self.buffer.shaped_cache.reset(self.buffer.line_count());
-                self.buffer.marked_range = None;
-                self.buffer.reveal = RevealRequest::EnsureCaretVisible;
-                self.emit_changed(cx);
-            }
-            self.table_selection = if command == TableCommand::CellClear {
-                selection
-            } else {
-                None
-            };
-            cx.notify();
-            return changed;
+            return self.apply_table_selection_edit(
+                &at,
+                edit,
+                command == TableCommand::CellClear,
+                cx,
+            );
         }
         let changed = self.buffer.core.table_command(command);
         self.after_core_edit(changed.into(), cx);

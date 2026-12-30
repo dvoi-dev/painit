@@ -373,6 +373,46 @@ fn ctrl_a_selects_the_table_then_the_document(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn right_click_on_selected_table_cells_offers_table_actions(cx: &mut TestAppContext) {
+    let mut note = open(cx, GRID);
+    let x = GRID.find('x').expect("x");
+    note.update(|editor, cx| editor.set_selection(x, x, cx));
+    note.keys("shift-down");
+    let view = note.view.clone();
+    note.visual.update(|_window, cx| {
+        view.update(cx, |view, cx| {
+            view.on_editor_event(
+                &crate::text_area::TextAreaEvent::ContextMenuRequested {
+                    position: gpui::point(gpui::px(100.0), gpui::px(100.0)),
+                    link_target: None,
+                    misspelling: None,
+                },
+                cx,
+            );
+        });
+    });
+    note.visual.run_until_parked();
+    for id in [
+        "editor-menu-clear-cells",
+        "editor-menu-delete-rows",
+        "editor-menu-delete-columns",
+    ] {
+        assert!(
+            note.visual.debug_bounds(id).is_some(),
+            "the context menu shows {id}"
+        );
+    }
+    let rows = note
+        .visual
+        .debug_bounds("editor-menu-delete-rows")
+        .expect("the delete rows item");
+    note.visual
+        .simulate_click(rows.center(), gpui::Modifiers::default());
+    note.visual.run_until_parked();
+    assert_eq!(note.content(), "| A   | B   |\n| --- | --- |\n\ntail");
+}
+
+#[gpui::test]
 fn pipes_are_escaped_only_inside_live_preview_cells(cx: &mut TestAppContext) {
     let mut note = open(cx, "");
     note.typed("| a | b |");
