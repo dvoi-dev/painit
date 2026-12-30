@@ -1,4 +1,4 @@
-//! Editing a pipe table: the sixteen table commands, and the one form
+//! Editing a pipe table: the seventeen table commands, and the one form
 //! a table is written back in.
 //!
 //!
@@ -59,6 +59,7 @@ pub enum TableCommand {
     RowDown,
     RowCopy,
     RowDelete,
+    CellClear,
     ColBefore,
     ColAfter,
     ColLeft,
@@ -80,6 +81,7 @@ impl TableCommand {
             "editor:table-row-down" => TableCommand::RowDown,
             "editor:table-row-copy" => TableCommand::RowCopy,
             "editor:table-row-delete" => TableCommand::RowDelete,
+            "editor:table-cell-clear" => TableCommand::CellClear,
             "editor:table-col-before" => TableCommand::ColBefore,
             "editor:table-col-after" => TableCommand::ColAfter,
             "editor:table-col-left" => TableCommand::ColLeft,
@@ -126,6 +128,78 @@ pub struct TableAt {
 pub struct TableEdit {
     pub text: String,
     pub cursor: usize,
+}
+
+/// A rectangle of table cells, inclusive at both corners. Row 0 is the
+/// header and column 0 the first column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellRange {
+    /// First row, the header being 0.
+    pub top: usize,
+    /// Last row, inclusive.
+    pub bottom: usize,
+    /// First column.
+    pub start: usize,
+    /// Last column, inclusive.
+    pub end: usize,
+}
+
+impl CellRange {
+    /// The rectangle between two cells.
+    #[must_use]
+    pub fn of(a: (usize, usize), b: (usize, usize)) -> CellRange {
+        CellRange {
+            top: a.0.min(b.0),
+            bottom: a.0.max(b.0),
+            start: a.1.min(b.1),
+            end: a.1.max(b.1),
+        }
+    }
+
+    /// Whether the cell at `row`, `col` is inside the rectangle.
+    #[must_use]
+    pub const fn contains(&self, row: usize, col: usize) -> bool {
+        self.top <= row && row <= self.bottom && self.start <= col && col <= self.end
+    }
+
+    /// The number of rows the rectangle covers.
+    #[must_use]
+    pub const fn rows(&self) -> usize {
+        self.bottom - self.top + 1
+    }
+
+    /// The number of columns the rectangle covers.
+    #[must_use]
+    pub const fn columns(&self) -> usize {
+        self.end - self.start + 1
+    }
+
+    /// The number of cells the rectangle covers.
+    #[must_use]
+    pub const fn cell_count(&self) -> usize {
+        self.rows() * self.columns()
+    }
+
+    /// The rectangle clamped to a table of `rows` rows and `columns`
+    /// columns, or `None` when it lies outside that table.
+    #[must_use]
+    pub fn clamp(self, rows: usize, columns: usize) -> Option<CellRange> {
+        if rows == 0 || columns == 0 || self.top >= rows || self.start >= columns {
+            return None;
+        }
+        Some(CellRange {
+            top: self.top,
+            bottom: self.bottom.min(rows - 1),
+            start: self.start,
+            end: self.end.min(columns - 1),
+        })
+    }
+
+    /// Every cell, row by row.
+    pub fn cells(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        (self.top..=self.bottom)
+            .flat_map(move |row| (self.start..=self.end).map(move |col| (row, col)))
+    }
 }
 
 /// Characters in a cell, which is what the padding counts.
@@ -602,6 +676,13 @@ fn applies_inner(at: &TableAt, cmd: TableCommand) -> Option<TableEdit> {
             t.rows.remove(row);
             row = row.min(t.rows.len() - 1);
         }
+        TableCommand::CellClear => {
+            let cell = t.rows.get_mut(row).and_then(|r| r.get_mut(col))?;
+            if cell.is_empty() {
+                return None;
+            }
+            cell.clear();
+        }
         TableCommand::ColBefore => {
             insert_column(&mut t, col, Alignment::None, None);
         }
@@ -646,6 +727,103 @@ fn applies_inner(at: &TableAt, cmd: TableCommand) -> Option<TableEdit> {
     let text = t.render_indented(&at.indent);
     let cursor = t.cursor_at(&text, at.indent.len(), row, col.min(t.columns() - 1));
     Some(TableEdit { text, cursor })
+}
+
+/// Empties every cell in `range`, keeping the table's rows and columns.
+/// `None` when the range is outside the table or nothing in it holds text.
+pub fn clear_cells(at: &TableAt, range: CellRange) -> Option<TableEdit> {
+    let range = range.clamp(at.table.rows.len(), at.table.columns())?;
+    let mut table = at.table.clone();
+    let mut cleared = false;
+    for (row, col) in range.cells() {
+        if let Some(cell) = table.rows.get_mut(row).and_then(|r| r.get_mut(col))
+            && !cell.is_empty()
+        {
+            cell.clear();
+            cleared = true;
+        }
+    }
+    if !cleared {
+        return None;
+    }
+    let text = table.render_indented(&at.indent);
+    let cursor = table.cursor_at(&text, at.indent.len(), at.row, at.col);
+    Some(TableEdit { text, cursor })
+}
+
+/// Removes every row in `range`. The header is a row like any other, so
+/// deleting it promotes the next row; deleting every row is refused.
+pub fn delete_rows(at: &TableAt, range: CellRange) -> Option<TableEdit> {
+    let rows = at.table.rows.len();
+    let range = range.clamp(rows, at.table.columns())?;
+    let removed = range.rows();
+    if removed >= rows {
+        return None;
+    }
+    let mut table = at.table.clone();
+    table.rows.drain(range.top..=range.bottom);
+    let row = if at.row < range.top {
+        at.row
+    } else if at.row > range.bottom {
+        at.row - removed
+    } else {
+        range.top.min(table.rows.len() - 1)
+    };
+    let col = at.col.min(table.columns().saturating_sub(1));
+    let text = table.render_indented(&at.indent);
+    let cursor = table.cursor_at(&text, at.indent.len(), row, col);
+    Some(TableEdit { text, cursor })
+}
+
+/// Removes every column in `range`, keeping each column's alignment with
+/// it. Deleting every column is refused.
+pub fn delete_columns(at: &TableAt, range: CellRange) -> Option<TableEdit> {
+    let columns = at.table.columns();
+    let range = range.clamp(at.table.rows.len(), columns)?;
+    let removed = range.columns();
+    if removed >= columns {
+        return None;
+    }
+    let mut table = at.table.clone();
+    for row in &mut table.rows {
+        row.drain(range.start..=range.end);
+    }
+    table.alignments.drain(range.start..=range.end);
+    let col = if at.col < range.start {
+        at.col
+    } else if at.col > range.end {
+        at.col - removed
+    } else {
+        range.start.min(table.columns() - 1)
+    };
+    let row = at.row.min(table.rows.len().saturating_sub(1));
+    let text = table.render_indented(&at.indent);
+    let cursor = table.cursor_at(&text, at.indent.len(), row, col);
+    Some(TableEdit { text, cursor })
+}
+
+/// The cells in `range` as tab-separated rows, the way a spreadsheet
+/// copies a block. An empty string when the range lies outside the table.
+#[must_use]
+pub fn copy_cells(at: &TableAt, range: CellRange) -> String {
+    let Some(range) = range.clamp(at.table.rows.len(), at.table.columns()) else {
+        return String::new();
+    };
+    let mut out = String::new();
+    for row in range.top..=range.bottom {
+        if row > range.top {
+            out.push('\n');
+        }
+        for col in range.start..=range.end {
+            if col > range.start {
+                out.push('\t');
+            }
+            if let Some(cell) = at.table.rows.get(row).and_then(|r| r.get(col)) {
+                out.push_str(cell);
+            }
+        }
+    }
+    out
 }
 
 /// Where row or column `from` ends up when it is dropped into the gap
@@ -848,13 +1026,26 @@ pub fn cell_bounds(at: &TableAt, row: usize, col: usize) -> Option<Range<usize>>
 /// lets ordinary cursor movement leave the table.
 #[must_use]
 pub fn cell_step(at: &TableAt, direction: CellStep) -> Option<(usize, usize)> {
+    cell_step_from(at, (at.row, at.col), direction)
+}
+
+/// The cell one grid step from `cell`, or `None` at the table's edge.
+///
+/// The arrows stay in the table, so moving past the header or the last row
+/// returns `None`; `Next` and `Previous` wrap between rows like Tab.
+#[must_use]
+pub fn cell_step_from(
+    at: &TableAt,
+    cell: (usize, usize),
+    direction: CellStep,
+) -> Option<(usize, usize)> {
     let rows = at.table.rows.len();
     let cols = at.table.columns();
     if rows == 0 || cols == 0 {
         return None;
     }
-    let row = at.row.min(rows.saturating_sub(1));
-    let col = at.col.min(cols.saturating_sub(1));
+    let row = cell.0.min(rows.saturating_sub(1));
+    let col = cell.1.min(cols.saturating_sub(1));
     match direction {
         CellStep::Next => {
             if col.saturating_add(1) < cols {
@@ -1334,5 +1525,108 @@ mod tests {
         assert_eq!(found, Some((6, 1)));
         assert!(table_at(text, 0).is_none(), "above the header");
         assert!(table_at(text, text.find('e').unwrap_or_default()).is_some());
+    }
+
+    #[test]
+    fn a_cell_range_covers_the_cells_between_two_corners() {
+        let range = CellRange::of((2, 1), (0, 0));
+        assert_eq!(
+            range,
+            CellRange {
+                top: 0,
+                bottom: 2,
+                start: 0,
+                end: 1
+            }
+        );
+        assert_eq!(
+            (range.rows(), range.columns(), range.cell_count()),
+            (3, 2, 6)
+        );
+        assert!(range.contains(1, 1));
+        assert!(!range.contains(3, 0));
+        assert_eq!(range.cells().count(), 6);
+        assert_eq!(CellRange::of((5, 5), (6, 6)).clamp(3, 2), None);
+        assert_eq!(
+            CellRange::of((1, 1), (9, 9)).clamp(3, 2),
+            Some(CellRange {
+                top: 1,
+                bottom: 2,
+                start: 1,
+                end: 1
+            })
+        );
+    }
+
+    #[test]
+    fn clearing_cells_empties_the_block_and_keeps_its_shape() {
+        let at = table_at(PADDED, PADDED.find('1').unwrap()).expect("a table");
+        let edit = clear_cells(&at, CellRange::of((1, 0), (2, 1))).expect("clears");
+        assert_eq!(
+            edit.text,
+            "| A   | B   |\n| --- | --- |\n|     |     |\n|     |     |"
+        );
+        // The cursor stays in the cell it was in.
+        assert_eq!(&edit.text[edit.cursor..edit.cursor + 1], " ");
+        let header = table_at(PADDED, PADDED.find('A').unwrap()).expect("a table");
+        let edit = clear_cells(&header, CellRange::of((0, 0), (0, 0))).expect("clears");
+        assert!(edit.text.starts_with("|     | B   |\n| --- | --- |"));
+        // Nothing left to clear means no edit.
+        assert!(clear_cells(&at, CellRange::of((1, 0), (1, 1))).is_some());
+        let empty = table_at(edit.text.as_str(), 2).expect("a table");
+        assert_eq!(clear_cells(&empty, CellRange::of((0, 0), (0, 0))), None);
+    }
+
+    #[test]
+    fn deleting_a_range_removes_every_row_or_column_in_it() {
+        let at = table_at(PADDED, PADDED.find('1').unwrap()).expect("a table");
+        let edit = delete_rows(&at, CellRange::of((1, 0), (2, 1))).expect("deletes");
+        assert_eq!(edit.text, "| A   | B   |\n| --- | --- |");
+        // Deleting the header promotes the row below it.
+        let edit = delete_rows(&at, CellRange::of((0, 0), (0, 1))).expect("deletes");
+        assert_eq!(edit.text, "| 1   | 2   |\n| --- | --- |\n| 3   | 4   |");
+        // The last row standing cannot go.
+        let one = "| A |\n| --- |\n| 1 |\n";
+        let at = table_at(one, one.find('1').unwrap()).expect("a table");
+        assert_eq!(delete_rows(&at, CellRange::of((0, 0), (1, 0))), None);
+
+        let at = table_at(PADDED, PADDED.find('1').unwrap()).expect("a table");
+        let edit = delete_columns(&at, CellRange::of((0, 0), (2, 0))).expect("deletes");
+        assert_eq!(edit.text, "| B   |\n| --- |\n| 2   |\n| 4   |");
+        let edit = delete_columns(&at, CellRange::of((0, 1), (2, 1))).expect("deletes");
+        assert_eq!(edit.text, "| A   |\n| --- |\n| 1   |\n| 3   |");
+        let narrow = "| A |\n| --- |\n| 1 |\n";
+        let at = table_at(narrow, narrow.find('1').unwrap()).expect("a table");
+        assert_eq!(delete_columns(&at, CellRange::of((0, 0), (1, 0))), None);
+    }
+
+    #[test]
+    fn a_copied_range_is_tab_separated_rows() {
+        let at = table_at(PADDED, PADDED.find('1').unwrap()).expect("a table");
+        assert_eq!(
+            copy_cells(&at, CellRange::of((0, 0), (2, 1))),
+            "A\tB\n1\t2\n3\t4"
+        );
+        assert_eq!(copy_cells(&at, CellRange::of((1, 1), (1, 1))), "2");
+        assert_eq!(copy_cells(&at, CellRange::of((9, 9), (9, 9))), "");
+    }
+
+    #[test]
+    fn the_clear_cell_command_empties_only_its_cell() {
+        assert_eq!(
+            run(PADDED, "1", TableCommand::CellClear),
+            "| A   | B   |\n| --- | --- |\n|     | 2   |\n| 3   | 4   |\n"
+        );
+        let empty = "| A | B |\n| --- | --- |\n|   | 2 |\n";
+        let at = table_at(empty, empty.find("   |").unwrap() + 1).expect("a table");
+        assert!(!applies(&at, TableCommand::CellClear));
+    }
+
+    #[test]
+    fn a_grid_step_can_start_from_any_cell() {
+        let at = table_at(PADDED, PADDED.find('A').unwrap()).expect("a table");
+        assert_eq!(cell_step_from(&at, (2, 1), CellStep::Left), Some((2, 0)));
+        assert_eq!(cell_step_from(&at, (2, 1), CellStep::Down), None);
+        assert_eq!(cell_step_from(&at, (0, 1), CellStep::Next), Some((1, 0)));
     }
 }

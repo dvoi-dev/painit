@@ -52,6 +52,7 @@ mod find;
 mod input;
 mod layout;
 mod mouse;
+mod table_selection;
 
 #[cfg(test)]
 mod tests;
@@ -536,6 +537,10 @@ pub struct TextArea {
     font: Font,
     last_bounds: Option<Bounds<Pixels>>,
     is_selecting: bool,
+    /// The rectangular block of cells selected in a Live Preview table.
+    table_selection: Option<table_selection::TableCellSelection>,
+    /// Where a drag inside a table widget started.
+    table_drag: Option<table_selection::TableDrag>,
     generation: u64,
     /// Counts loads that replaced the text, so a finished background read can
     /// tell whether it still belongs to the note on screen.
@@ -642,6 +647,8 @@ impl TextArea {
             font: gpui::font(crate::fonts::UI_FONT),
             last_bounds: None,
             is_selecting: false,
+            table_selection: None,
+            table_drag: None,
             generation: 0,
             loads: 0,
             scroll_handle: gpui::ScrollHandle::new(),
@@ -721,7 +728,7 @@ impl TextArea {
     /// Returns whether any text is currently selected.
     #[must_use]
     pub fn has_selection(&self) -> bool {
-        !self.selection_range().is_empty()
+        !self.selection_range().is_empty() || self.table_cell_selection().is_some()
     }
 
     /// Returns whether the text area has focus.
@@ -755,6 +762,7 @@ impl TextArea {
         generation: u64,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         self.generation = generation;
         let text = content.into();
         if text != self.buffer.content() {
@@ -772,6 +780,7 @@ impl TextArea {
     /// writes it, as one undo step, and leaves the caret where it was in the
     /// text. An open composition survives when nothing else changed.
     pub fn sync_content(&mut self, content: &str, generation: u64, cx: &mut Context<Self>) {
+        self.clear_table_selection();
         self.generation = generation;
         if content != self.buffer.content() && !self.buffer.composes_over(content) {
             self.loads = self.loads.wrapping_add(1);
@@ -900,6 +909,9 @@ impl TextArea {
         let enabled = setting.into().is_on();
         if self.live_preview != enabled {
             self.live_preview = enabled;
+            if !enabled {
+                self.clear_table_selection();
+            }
             self.buffer.escape_table_cells = enabled && self.buffer.mode == InputMode::MultiLine;
             self.buffer.shaped_cache.invalidate_all();
             cx.notify();
@@ -1389,6 +1401,7 @@ impl TextArea {
     /// Inserts text at the caret, replacing the selection. With several
     /// cursors, the same text goes into every selection as one undo step.
     pub fn insert_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.clear_table_selection();
         if self.buffer.core.extra.is_empty() {
             let range = self.selection_range();
             self.replace_range(range, text, cx);
@@ -1411,6 +1424,7 @@ impl TextArea {
     }
 
     fn after_core_edit(&mut self, changed: EditOutcome, cx: &mut Context<Self>) {
+        self.clear_table_selection();
         if changed == EditOutcome::Changed {
             self.buffer.shaped_cache.reset(self.buffer.line_count());
             self.buffer.marked_range = None;
@@ -1517,6 +1531,39 @@ impl TextArea {
         command: painit_core::text::TableCommand,
         cx: &mut Context<Self>,
     ) -> bool {
+        use painit_core::text::TableCommand;
+        if let Some((at, range)) = self.table_cell_selection()
+            && matches!(
+                command,
+                TableCommand::RowDelete | TableCommand::ColDelete | TableCommand::CellClear
+            )
+        {
+            let edit = match command {
+                TableCommand::RowDelete => painit_core::text::table::delete_rows(&at, range),
+                TableCommand::ColDelete => painit_core::text::table::delete_columns(&at, range),
+                TableCommand::CellClear => painit_core::text::table::clear_cells(&at, range),
+                _ => None,
+            };
+            let Some(edit) = edit else {
+                cx.notify();
+                return false;
+            };
+            let selection = self.table_selection;
+            let changed = self.buffer.core.apply_table_edit(&at, edit);
+            if changed {
+                self.buffer.shaped_cache.reset(self.buffer.line_count());
+                self.buffer.marked_range = None;
+                self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+                self.emit_changed(cx);
+            }
+            self.table_selection = if command == TableCommand::CellClear {
+                selection
+            } else {
+                None
+            };
+            cx.notify();
+            return changed;
+        }
         let changed = self.buffer.core.table_command(command);
         self.after_core_edit(changed.into(), cx);
         changed
@@ -1525,6 +1572,21 @@ impl TextArea {
     /// Whether a table command would change anything at the caret.
     #[must_use]
     pub fn table_command_applies(&self, command: painit_core::text::TableCommand) -> bool {
+        use painit_core::text::TableCommand;
+        if let Some((at, range)) = self.table_cell_selection() {
+            match command {
+                TableCommand::RowDelete => {
+                    return painit_core::text::table::delete_rows(&at, range).is_some();
+                }
+                TableCommand::ColDelete => {
+                    return painit_core::text::table::delete_columns(&at, range).is_some();
+                }
+                TableCommand::CellClear => {
+                    return painit_core::text::table::clear_cells(&at, range).is_some();
+                }
+                _ => {}
+            }
+        }
         self.buffer.core.table_command_applies(command)
     }
 
@@ -1535,6 +1597,7 @@ impl TextArea {
     }
 
     fn select_table_cell(&mut self, row: usize, col: usize, cx: &mut Context<Self>) -> bool {
+        self.clear_table_selection();
         let Some(at) =
             painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
         else {
@@ -1560,6 +1623,7 @@ impl TextArea {
         direction: painit_core::text::CellStep,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.clear_table_selection();
         let Some(at) =
             painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
         else {
@@ -1585,6 +1649,7 @@ impl TextArea {
 
     /// Enter in a table grid: insert a row below and select its cell.
     pub fn table_enter(&mut self, cx: &mut Context<Self>) -> bool {
+        self.clear_table_selection();
         let Some(at) =
             painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
         else {
@@ -1655,6 +1720,9 @@ impl TextArea {
         selection: SelectionMode,
         cx: &mut Context<Self>,
     ) -> bool {
+        if selection == SelectionMode::Extend && self.table_selection.is_some() {
+            return self.table_extend_selection(direction, cx);
+        }
         if selection == SelectionMode::Move && !self.selection_range().is_empty() {
             return false;
         }
@@ -1686,20 +1754,7 @@ impl TextArea {
         if selection == SelectionMode::Move {
             return self.select_table_cell(row, col, cx);
         }
-        let Some(range) = painit_core::text::table::cell_bounds(&at, row, col) else {
-            return false;
-        };
-        let target = match direction {
-            painit_core::text::CellStep::Left => range.start,
-            painit_core::text::CellStep::Right => range.end,
-            _ => return false,
-        };
-        self.buffer.core.forget_planted();
-        self.buffer.set_cursor_offset(target);
-        self.buffer.marked_range = None;
-        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
-        cx.notify();
-        true
+        self.table_extend_selection(direction, cx)
     }
 
     fn table_cell_edge(
@@ -1708,6 +1763,7 @@ impl TextArea {
         selection: SelectionMode,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.clear_table_selection();
         let Some(at) =
             painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
         else {
@@ -1736,33 +1792,12 @@ impl TextArea {
         direction: painit_core::text::CellStep,
         cx: &mut Context<Self>,
     ) -> bool {
-        use painit_core::text::CellStep;
-        let Some(at) =
-            painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())
-        else {
-            return false;
-        };
-        let Some((row, col)) = painit_core::text::cell_step(&at, direction) else {
-            cx.notify();
-            return true;
-        };
-        let Some(range) = painit_core::text::table::cell_bounds(&at, row, col) else {
-            return false;
-        };
-        let target = match direction {
-            CellStep::Up | CellStep::Left | CellStep::Previous => range.start,
-            CellStep::Down | CellStep::Right | CellStep::Next => range.end,
-        };
-        self.buffer.core.forget_planted();
-        self.buffer.set_cursor_offset(target);
-        self.buffer.marked_range = None;
-        self.buffer.reveal = RevealRequest::EnsureCaretVisible;
-        cx.notify();
-        true
+        self.table_extend_selection(direction, cx)
     }
 
     /// Inserts a newline, continuing lists and quotes in multi-line mode.
     pub fn insert_smart_newline(&mut self, cx: &mut Context<Self>) {
+        self.clear_table_selection();
         if self.buffer.mode == InputMode::SingleLine {
             cx.emit(TextAreaEvent::Submitted {
                 content: self.buffer.content().to_owned(),
@@ -1784,6 +1819,7 @@ impl TextArea {
         direction: painit_core::text::IndentDirection,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         let (style, tab_size) = self.tab_settings();
         let changed = match direction {
             painit_core::text::IndentDirection::Indent => {
@@ -1970,6 +2006,12 @@ impl TextArea {
             cx.stop_propagation();
             return;
         }
+        if event.keystroke.key == "escape" && self.table_selection.is_some() {
+            self.clear_table_selection();
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         if self.buffer.mode == InputMode::MultiLine
             && event.keystroke.key == "tab"
             && event.keystroke.modifiers.shift
@@ -1986,6 +2028,8 @@ impl TextArea {
     }
 
     fn emit_changed(&mut self, cx: &mut Context<Self>) {
+        self.table_selection = None;
+        self.table_drag = None;
         self.refresh_folds();
         cx.emit(TextAreaEvent::Changed {
             generation: self.generation,
@@ -2013,6 +2057,7 @@ impl TextArea {
         kind: EditKind,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         if self.buffer.replace_range(range, text, kind) == EditOutcome::Changed {
             self.emit_changed(cx);
         }
@@ -2025,6 +2070,7 @@ impl TextArea {
         selection: SelectionMode,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         if self.buffer.move_char(direction, selection) {
             self.buffer.core.forget_planted();
         }
@@ -2038,6 +2084,7 @@ impl TextArea {
         selection: SelectionMode,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         if self.buffer.move_word(direction, selection) {
             self.buffer.core.forget_planted();
         }
@@ -2051,6 +2098,7 @@ impl TextArea {
         selection: SelectionMode,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         self.buffer.move_paragraph(direction, selection);
         self.buffer.core.forget_planted();
         self.goal = None;
@@ -2064,6 +2112,7 @@ impl TextArea {
         selection: SelectionMode,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         self.buffer.move_document(edge, selection);
         self.buffer.core.forget_planted();
         self.goal = None;
@@ -2090,6 +2139,7 @@ impl TextArea {
         selection: SelectionMode,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         self.buffer.core.forget_planted();
         self.goal = None;
         if self.buffer.mode == InputMode::SingleLine {
@@ -2170,6 +2220,7 @@ impl TextArea {
         selection: SelectionMode,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         self.buffer.core.forget_planted();
         let range = self.buffer.selection_range();
         if selection == SelectionMode::Move && !range.is_empty() {
@@ -2281,6 +2332,7 @@ impl TextArea {
     }
 
     fn move_home(&mut self, selection: SelectionMode, cx: &mut Context<Self>) {
+        self.clear_table_selection();
         let target = match self.buffer.mode {
             InputMode::SingleLine => 0,
             InputMode::MultiLine => self.visual_row_ends().0,
@@ -2294,6 +2346,7 @@ impl TextArea {
     }
 
     fn move_end(&mut self, selection: SelectionMode, cx: &mut Context<Self>) {
+        self.clear_table_selection();
         let target = match self.buffer.mode {
             InputMode::SingleLine => self.buffer.content().len(),
             InputMode::MultiLine => self.visual_row_ends().1,
@@ -2310,6 +2363,10 @@ impl TextArea {
         if self.vim_takes(painit_core::text::Key::Backspace, cx) {
             return;
         }
+        if self.clear_table_selection_cells(cx) {
+            return;
+        }
+        self.clear_table_selection();
         if self.table_delete_blocked(HorizontalDirection::Left) {
             cx.notify();
             return;
@@ -2324,6 +2381,10 @@ impl TextArea {
         if self.vim_takes(painit_core::text::Key::Delete, cx) {
             return;
         }
+        if self.clear_table_selection_cells(cx) {
+            return;
+        }
+        self.clear_table_selection();
         if self.table_delete_blocked(HorizontalDirection::Right) {
             cx.notify();
             return;
@@ -2340,6 +2401,7 @@ impl TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         if self.table_delete_blocked(HorizontalDirection::Left) {
             cx.notify();
             return;
@@ -2356,6 +2418,7 @@ impl TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         if self.table_delete_blocked(HorizontalDirection::Right) {
             cx.notify();
             return;
@@ -2372,6 +2435,7 @@ impl TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         if self.buffer.mode == InputMode::MultiLine
             && self.live_preview
             && self.selection_range().is_empty()
@@ -2421,6 +2485,7 @@ impl TextArea {
 
     fn move_left(&mut self, _: &MoveLeft, _window: &mut Window, cx: &mut Context<Self>) {
         if self.vim_takes(painit_core::text::Key::Left, cx)
+            || self.table_selection_move(painit_core::text::CellStep::Left, cx)
             || self.table_horizontal(painit_core::text::CellStep::Left, SelectionMode::Move, cx)
         {
             return;
@@ -2430,6 +2495,7 @@ impl TextArea {
 
     fn move_right(&mut self, _: &MoveRight, _window: &mut Window, cx: &mut Context<Self>) {
         if self.vim_takes(painit_core::text::Key::Right, cx)
+            || self.table_selection_move(painit_core::text::CellStep::Right, cx)
             || self.table_horizontal(painit_core::text::CellStep::Right, SelectionMode::Move, cx)
         {
             return;
@@ -2439,6 +2505,7 @@ impl TextArea {
 
     fn move_up(&mut self, _: &MoveUp, _window: &mut Window, cx: &mut Context<Self>) {
         if self.vim_takes(painit_core::text::Key::Up, cx)
+            || self.table_selection_move(painit_core::text::CellStep::Up, cx)
             || self.table_vertical(painit_core::text::CellStep::Up, SelectionMode::Move, cx)
         {
             return;
@@ -2448,6 +2515,7 @@ impl TextArea {
 
     fn move_down(&mut self, _: &MoveDown, _window: &mut Window, cx: &mut Context<Self>) {
         if self.vim_takes(painit_core::text::Key::Down, cx)
+            || self.table_selection_move(painit_core::text::CellStep::Down, cx)
             || self.table_vertical(painit_core::text::CellStep::Down, SelectionMode::Move, cx)
         {
             return;
@@ -2608,6 +2676,7 @@ impl TextArea {
 
     /// Selects all text in the input so typing replaces the current value.
     pub fn select_all_text(&mut self, cx: &mut Context<Self>) {
+        self.clear_table_selection();
         self.buffer.core.forget_planted();
         self.buffer.set_anchor_offset(0);
         self.buffer.set_cursor_offset(self.buffer.content().len());
@@ -2617,6 +2686,9 @@ impl TextArea {
 
     /// Copies the current selection to the clipboard.
     pub fn copy_selection(&mut self, cx: &mut Context<Self>) {
+        if self.copy_table_selection(cx) {
+            return;
+        }
         let cursors = self.buffer.core.cursors();
         if cursors.sels.iter().all(painit_core::text::Sel::is_empty) {
             return;
@@ -2642,6 +2714,9 @@ impl TextArea {
 
     /// Copies the current selection to the clipboard and removes it.
     pub fn cut_selection(&mut self, cx: &mut Context<Self>) {
+        if self.cut_table_selection(cx) {
+            return;
+        }
         if self
             .buffer
             .core
@@ -2796,6 +2871,7 @@ impl TextArea {
         let Some(clipboard) = text else {
             return;
         };
+        self.clear_table_selection();
         if !self.buffer.core.extra.is_empty() {
             let clipboard = if self.buffer.types_into_table_cell() {
                 painit_core::text::table::cell_text(&clipboard)
@@ -2825,6 +2901,9 @@ impl TextArea {
     }
 
     fn select_all(&mut self, _: &SelectAll, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.table_select_all_cells(cx) {
+            return;
+        }
         self.select_all_text(cx);
     }
 
@@ -2873,6 +2952,7 @@ impl TextArea {
     }
 
     fn insert_tab(&mut self, _: &InsertTab, _window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_table_selection();
         if self.buffer.mode != InputMode::MultiLine
             || (self.in_table_grid() && self.table_move_cell(painit_core::text::CellStep::Next, cx))
         {
@@ -2894,6 +2974,7 @@ impl TextArea {
     }
 
     pub(crate) fn undo(&mut self, _: &Undo, _window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_table_selection();
         if self.buffer.undo() == EditOutcome::Changed {
             self.emit_changed(cx);
             cx.notify();
@@ -2901,6 +2982,7 @@ impl TextArea {
     }
 
     fn redo(&mut self, _: &Redo, _window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_table_selection();
         if self.buffer.redo() == EditOutcome::Changed {
             self.emit_changed(cx);
             cx.notify();

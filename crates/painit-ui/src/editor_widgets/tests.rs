@@ -129,6 +129,7 @@ fn the_active_cell_reads_its_source_text(cx: &mut gpui::TestAppContext) {
         widget.editing = Some(TableCaret {
             cursor,
             selection: None,
+            cell_selection: None,
             focused: true,
         });
         assert_eq!(

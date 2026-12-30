@@ -300,6 +300,78 @@ fn tab_indents_a_table_line_in_source_mode(cx: &mut TestAppContext) {
     assert_ne!(note.content(), TABLE);
 }
 
+const GRID: &str = "| A | B |\n|---|---|\n| x | y |\n| p | q |\n\ntail";
+
+#[gpui::test]
+fn shift_arrows_select_table_cells_and_delete_clears_them(cx: &mut TestAppContext) {
+    let mut note = open(cx, GRID);
+    let x = GRID.find('x').expect("x");
+    note.update(|editor, cx| editor.set_selection(x, x, cx));
+    note.keys("shift-down shift-right");
+    assert!(
+        note.editor
+            .read_with(&*note.visual, |editor, _| editor.has_table_cell_selection())
+    );
+    note.keys("ctrl-c");
+    let copied = note
+        .visual
+        .update(|_window, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("x\ty\np\tq"));
+
+    note.keys("delete");
+    assert_eq!(
+        note.content(),
+        "| A   | B   |\n| --- | --- |\n|     |     |\n|     |     |\n\ntail"
+    );
+    assert_eq!(note.saved(), GRID, "the delete is not saved yet");
+
+    note.keys("ctrl-z");
+    assert_eq!(note.content(), GRID);
+}
+
+#[gpui::test]
+fn table_selection_commands_delete_rows_and_columns(cx: &mut TestAppContext) {
+    use painit_core::text::TableCommand;
+
+    let mut note = open(cx, GRID);
+    let x = GRID.find('x').expect("x");
+    note.update(|editor, cx| editor.set_selection(x, x, cx));
+    note.keys("shift-down");
+    note.update(|editor, cx| {
+        assert!(editor.table_command_applies(TableCommand::RowDelete));
+        assert!(editor.table_command(TableCommand::RowDelete, cx));
+    });
+    assert_eq!(note.content(), "| A   | B   |\n| --- | --- |\n\ntail");
+
+    note.keys("ctrl-z");
+    assert_eq!(note.content(), GRID);
+    note.update(|editor, cx| editor.set_selection(x, x, cx));
+    note.keys("shift-down");
+    note.update(|editor, cx| {
+        assert!(editor.table_command_applies(TableCommand::ColDelete));
+        assert!(editor.table_command(TableCommand::ColDelete, cx));
+    });
+    assert_eq!(note.content(), "| B   |\n| --- |\n| y   |\n| q   |\n\ntail");
+}
+
+#[gpui::test]
+fn ctrl_a_selects_the_table_then_the_document(cx: &mut TestAppContext) {
+    let mut note = open(cx, GRID);
+    let x = GRID.find('x').expect("x");
+    note.update(|editor, cx| editor.set_selection(x, x, cx));
+    note.keys("ctrl-a");
+    assert!(
+        note.editor
+            .read_with(&*note.visual, |editor, _| editor.has_table_cell_selection())
+    );
+    note.keys("ctrl-a");
+    let (selected, has_table_selection) = note.editor.read_with(&*note.visual, |editor, _| {
+        (editor.selection_range(), editor.has_table_cell_selection())
+    });
+    assert_eq!(selected, 0..GRID.len());
+    assert!(!has_table_selection);
+}
+
 #[gpui::test]
 fn pipes_are_escaped_only_inside_live_preview_cells(cx: &mut TestAppContext) {
     let mut note = open(cx, "");

@@ -57,8 +57,14 @@ formatted. Other blocks show their source while the caret is in them, but a
 pipe table stays a table: click a cell or move into the table and type
 directly in the cell. `Tab` and `Shift+Tab` move between cells, the arrow keys
 move between cells and leave the table at its outer edges, `Home` and `End`
-jump to the cell edges, and `Enter` adds a row below the caret. Backspace and
-Delete stop at the cell edge, and typing `|` in a cell escapes it as `\|`.
+jump to the cell edges, and `Enter` adds a row below the caret. Drag across
+cells, `Shift`+click, or `Shift`+arrows select a rectangular block of cells
+like a spreadsheet; `Ctrl+A` selects the whole table (a second press selects
+the document), `Delete` or `Backspace` empties the selected cells, and
+`Ctrl+C` copies them as tab-separated text. Right-click a cell block to clear
+its cells or delete the rows and columns it covers. Backspace and Delete stop
+at the cell edge when no block is selected, and typing `|` in a cell escapes
+it as `\|`.
 
 Long lines wrap to the editor width, and wrapped list items line up with their
 text. When Live Preview is off, the editor is plain Markdown with line numbers
@@ -196,10 +202,14 @@ active selection when you right-click inside it and offers:
   and clear formatting), **Paragraph ›** (lists, headings 1–6, body, and
   quote), **Insert ›** (footnote, table, callout, horizontal rule, code
   block, math block, tag, and embed), and **Table ›** when the caret is
-  inside a pipe table (add, move, duplicate, and delete rows or columns, and
-  column alignment);
+  inside a pipe table (clear cells, add, move, duplicate, and delete rows or
+  columns, and column alignment);
 - **Cut**, **Copy** (disabled without a selection), **Paste**, **Paste as plain
   text**, and **Select all**.
+
+When a block of table cells is selected, the menu starts with **Clear cells**,
+**Delete rows**, and **Delete columns**. The **Table ›** actions also apply to
+the selected rows and columns instead of only the caret's cell.
 
 Paste wraps a pasted `http://` or `https://` URL over a single-line selection
 as `[selection](url)`, matching Obsidian; **Paste as plain text** always

@@ -189,6 +189,8 @@ pub(crate) struct TableEditingRender {
     pub col: usize,
     /// Raw cell source, hidden in the static table and painted by the cell editor.
     pub cell_text: String,
+    /// The rectangular block of cells selected like a spreadsheet, if any.
+    pub selection: Option<painit_core::text::table::CellRange>,
 }
 
 /// Renders a parsed table widget while the caret is inside one of its cells.
@@ -747,6 +749,11 @@ fn render_table(
             .filter(|editing| editing.row == row && editing.col == col)
             .map(|editing| editing.cell_text.as_str())
     };
+    let selected = |row: usize, col: usize| {
+        ctx.active_table
+            .and_then(|editing| editing.selection)
+            .is_some_and(|range| range.contains(row, col))
+    };
     let mut widths = vec![0_usize; columns];
     for (index, cell) in header.iter().enumerate() {
         if let Some(width) = widths.get_mut(index) {
@@ -807,10 +814,16 @@ fn render_table(
                     ColumnEdge::Inner
                 };
                 let alignment = alignments.get(ix).copied().unwrap_or(TableAlignment::None);
+                let is_selected = selected(0, ix);
+                let spot = TableCellPosition {
+                    row: 0,
+                    col: ix,
+                    selected: is_selected,
+                };
                 if let Some(text) = active_text(0, ix) {
-                    return table_cell_raw(text, alignment, edge, basis_at(ix), ctx, 0, ix);
+                    return table_cell_raw(text, alignment, edge, basis_at(ix), ctx, spot);
                 }
-                table_cell(cell, alignment, edge, basis_at(ix), ctx, 0, ix)
+                table_cell(cell, alignment, edge, basis_at(ix), ctx, spot)
             })),
     );
     for (row_ix, row) in rows.iter().enumerate() {
@@ -832,26 +845,17 @@ fn render_table(
                 ColumnEdge::Inner
             };
             let alignment = alignments.get(ix).copied().unwrap_or(TableAlignment::None);
-            if let Some(text) = active_text(row_ix.saturating_add(1), ix) {
-                return table_cell_raw(
-                    text,
-                    alignment,
-                    edge,
-                    basis_at(ix),
-                    ctx,
-                    row_ix.saturating_add(1),
-                    ix,
-                );
+            let row = row_ix.saturating_add(1);
+            let is_selected = selected(row, ix);
+            let spot = TableCellPosition {
+                row,
+                col: ix,
+                selected: is_selected,
+            };
+            if let Some(text) = active_text(row, ix) {
+                return table_cell_raw(text, alignment, edge, basis_at(ix), ctx, spot);
             }
-            table_cell(
-                cell,
-                alignment,
-                edge,
-                basis_at(ix),
-                ctx,
-                row_ix.saturating_add(1),
-                ix,
-            )
+            table_cell(cell, alignment, edge, basis_at(ix), ctx, spot)
         })));
     }
     if ctx.table_scroll {
@@ -906,14 +910,21 @@ pub(crate) fn table_basis_width(chars: usize, font_size: f32) -> f32 {
         .clamp(TABLE_MIN_CELL_WIDTH, MAX_CELL_WIDTH)
 }
 
+/// Where a rendered table cell sits and whether it is in the selected block.
+#[derive(Debug, Clone, Copy)]
+struct TableCellPosition {
+    row: usize,
+    col: usize,
+    selected: bool,
+}
+
 fn table_cell(
     inlines: &[InlineSpan],
     alignment: TableAlignment,
     edge: ColumnEdge,
     basis: gpui::Pixels,
     ctx: &RenderCtx<'_>,
-    row: usize,
-    col: usize,
+    spot: TableCellPosition,
 ) -> AnyElement {
     let content = div()
         .w_full()
@@ -921,7 +932,7 @@ fn table_cell(
         .flex_wrap()
         .children(render_inlines(inlines, None, ctx))
         .into_any_element();
-    table_cell_content(content, alignment, edge, basis, ctx, row, col)
+    table_cell_content(content, alignment, edge, basis, ctx, spot)
 }
 
 /// A cell whose text keeps its layout but is invisible, while Live Preview
@@ -932,22 +943,13 @@ fn table_cell_raw(
     edge: ColumnEdge,
     basis: gpui::Pixels,
     ctx: &RenderCtx<'_>,
-    row: usize,
-    col: usize,
+    spot: TableCellPosition,
 ) -> AnyElement {
     let mut words = div().w_full().flex().flex_wrap();
     for word in text.split_inclusive(' ') {
         words = words.child(div().opacity(0.0).child(SharedString::from(word)));
     }
-    table_cell_content(
-        words.into_any_element(),
-        alignment,
-        edge,
-        basis,
-        ctx,
-        row,
-        col,
-    )
+    table_cell_content(words.into_any_element(), alignment, edge, basis, ctx, spot)
 }
 
 fn table_cell_content(
@@ -956,9 +958,9 @@ fn table_cell_content(
     edge: ColumnEdge,
     basis: gpui::Pixels,
     ctx: &RenderCtx<'_>,
-    row: usize,
-    col: usize,
+    spot: TableCellPosition,
 ) -> AnyElement {
+    let TableCellPosition { row, col, selected } = spot;
     let theme = ctx.theme;
     let mut cell = div()
         .debug_selector(move || format!("preview-cell-{row}-{col}"))
@@ -975,6 +977,9 @@ fn table_cell_content(
             TableAlignment::Right => TextAlign::Right,
         })
         .child(content);
+    if selected {
+        cell = cell.bg(theme.selection);
+    }
     if edge == ColumnEdge::Inner {
         cell = cell.border_r_1().border_color(theme.border);
     }

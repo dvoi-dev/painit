@@ -222,6 +222,7 @@ impl TextArea {
 
     /// Selects an explicit byte range.
     pub fn set_selection(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
+        self.clear_table_selection();
         self.buffer
             .set_anchor_offset(self.buffer.floor_boundary(start));
         self.buffer

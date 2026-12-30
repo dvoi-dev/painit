@@ -82,6 +82,8 @@ pub(crate) struct TableCaret {
     pub cursor: usize,
     /// Selection byte range within the widget source, if any.
     pub selection: Option<Range<usize>>,
+    /// The rectangular block of cells selected like a spreadsheet, if any.
+    pub cell_selection: Option<painit_core::text::table::CellRange>,
     /// Whether the editor has focus and should draw the caret.
     pub focused: bool,
 }
@@ -593,6 +595,7 @@ impl Widget {
                         row,
                         col,
                         cell_text: text.to_owned(),
+                        selection: self.editing.as_ref().and_then(|caret| caret.cell_selection),
                     };
                     return preview::render_parsed_markdown_embedded_table_editing(
                         &parsed,

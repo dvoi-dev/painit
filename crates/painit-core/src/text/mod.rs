@@ -38,7 +38,8 @@ pub use lists::{
 pub use pair::{Act, CloserOrigin, Pairing, TypedOutcome};
 pub use plan::{IndentDirection, IndentSettings, indent_plan, newline_plan, shifted};
 pub use table::{
-    Alignment, Axis, CellStep, Table, TableAt, TableCommand, TableEdit, cell_bounds, cell_step,
+    Alignment, Axis, CellRange, CellStep, Table, TableAt, TableCommand, TableEdit, cell_bounds,
+    cell_step, cell_step_from, clear_cells, copy_cells, delete_columns, delete_rows,
 };
 pub use vim::{Host, Key, Mode, NoClipboard, Outcome, View, Vim};
 pub use writing::{READING_WORDS_PER_MINUTE, TextStatistics, paragraph_lines, statistics};

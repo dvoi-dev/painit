@@ -63,6 +63,7 @@ impl EntityInputHandler for TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         if self
             .buffer
             .replace_text_in_range(range_utf16.as_ref(), new_text)
@@ -81,6 +82,7 @@ impl EntityInputHandler for TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.clear_table_selection();
         self.buffer.replace_and_mark_text_in_range(
             range_utf16.as_ref(),
             new_text,

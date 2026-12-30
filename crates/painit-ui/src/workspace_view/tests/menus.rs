@@ -177,6 +177,7 @@ fn editor_menu_geometry_tracks_link_and_table_context() {
     let plain = EditorMenuContext {
         link: LinkActionContext::None,
         table: TableContext::Outside,
+        table_selection: false,
         spellcheck_rows: 0,
     };
     assert!((estimate_editor_menu_height(plain) - 303.0).abs() < f32::EPSILON);
@@ -184,6 +185,7 @@ fn editor_menu_geometry_tracks_link_and_table_context() {
     let full = EditorMenuContext {
         link: LinkActionContext::Internal,
         table: TableContext::Inside,
+        table_selection: false,
         spellcheck_rows: 0,
     };
     assert!((estimate_editor_menu_height(full) - 420.0).abs() < f32::EPSILON);
@@ -191,8 +193,16 @@ fn editor_menu_geometry_tracks_link_and_table_context() {
     let spelling = EditorMenuContext {
         link: LinkActionContext::None,
         table: TableContext::Outside,
+        table_selection: false,
         spellcheck_rows: super::editor_menu::spellcheck_menu_rows(true, 3),
     };
+    let selected = EditorMenuContext {
+        link: LinkActionContext::None,
+        table: TableContext::Inside,
+        table_selection: true,
+        spellcheck_rows: 0,
+    };
+    assert!(estimate_editor_menu_height(selected) > estimate_editor_menu_height(plain));
     assert_eq!(super::editor_menu::spellcheck_menu_rows(true, 3), 4);
     assert_eq!(super::editor_menu::spellcheck_menu_rows(true, 0), 2);
     assert_eq!(super::editor_menu::spellcheck_menu_rows(false, 3), 0);

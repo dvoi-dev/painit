@@ -31,6 +31,7 @@ impl TextArea {
                 if let Some(line) = row {
                     self.toggle_fold_at(line, cx);
                 }
+                self.clear_table_selection();
                 return;
             }
         }
@@ -47,20 +48,61 @@ impl TextArea {
             cx.emit(TextAreaEvent::LinkActivated { target });
             return;
         }
-        if let Some(offset) = self.table_offset_for_position(event.position, window) {
+        if let Some(hit) = self.table_hit_for_position(event.position, window) {
+            if event.modifiers.shift {
+                let current =
+                    painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor());
+                let clicked = painit_core::text::table::table_at(self.buffer.content(), hit.offset);
+                let same_table = current
+                    .as_ref()
+                    .zip(clicked.as_ref())
+                    .is_some_and(|(current, clicked)| current.span == clicked.span);
+                let anchor = self
+                    .table_selection
+                    .filter(|_| same_table)
+                    .map(|selection| selection.anchor)
+                    .or_else(|| {
+                        current
+                            .as_ref()
+                            .filter(|_| same_table)
+                            .map(|current| (current.row, current.col))
+                    })
+                    .unwrap_or(hit.cell);
+                if anchor == hit.cell {
+                    self.clear_table_selection();
+                    self.buffer.core.collapse_cursors();
+                    self.buffer.core.forget_planted();
+                    self.buffer.set_cursor_offset(hit.offset);
+                    self.buffer.set_anchor_offset(hit.offset);
+                } else {
+                    self.table_drag = None;
+                    self.set_table_cell_selection(anchor, hit.cell);
+                }
+                self.is_selecting = false;
+                if self.typewriter {
+                    self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+                }
+                cx.notify();
+                return;
+            }
             self.is_selecting = true;
+            self.clear_table_selection();
             self.buffer.core.collapse_cursors();
             self.buffer.core.forget_planted();
-            self.buffer.set_cursor_offset(offset);
-            if !event.modifiers.shift {
-                self.buffer.set_anchor_offset(offset);
-            }
+            self.buffer.set_cursor_offset(hit.offset);
+            self.buffer.set_anchor_offset(hit.offset);
+            self.table_drag = Some(table_selection::TableDrag {
+                table_line: hit.table_line,
+                cell: hit.cell,
+                offset: hit.offset,
+            });
             if self.typewriter {
                 self.buffer.reveal = RevealRequest::EnsureCaretVisible;
             }
             cx.notify();
             return;
         }
+        self.clear_table_selection();
         if event.modifiers.alt && self.buffer.mode == InputMode::MultiLine {
             let offset = self.offset_for_position(event.position);
             let mut cursors = self.buffer.core.cursors();
@@ -100,15 +142,23 @@ impl TextArea {
         }
         window.focus(&self.focus_handle, cx);
         cx.stop_propagation();
-        let click_offset = self
-            .table_offset_for_position(event.position, window)
-            .unwrap_or_else(|| self.offset_for_position(event.position));
-        if should_move_caret_on_context_click(self.selection_range(), click_offset) {
-            self.buffer.core.forget_planted();
-            self.buffer.set_cursor_offset(click_offset);
-            self.buffer.set_anchor_offset(click_offset);
-            self.buffer.marked_range = None;
-            cx.notify();
+        let hit = self.table_hit_for_position(event.position, window);
+        if !hit.is_some_and(|hit| self.table_selection_contains(hit)) {
+            let click_offset = hit.map_or_else(
+                || self.offset_for_position(event.position),
+                |hit| hit.offset,
+            );
+            if should_move_caret_on_context_click(self.selection_range(), click_offset) {
+                self.clear_table_selection();
+                self.buffer.core.forget_planted();
+                self.buffer.set_cursor_offset(click_offset);
+                self.buffer.set_anchor_offset(click_offset);
+                self.buffer.marked_range = None;
+                cx.notify();
+            } else if self.table_selection.is_some() {
+                self.clear_table_selection();
+                cx.notify();
+            }
         }
         let link_target = self
             .hit_line(event.position, EditorLine::link_at)
@@ -128,6 +178,7 @@ impl TextArea {
         _cx: &mut Context<Self>,
     ) {
         self.is_selecting = false;
+        self.table_drag = None;
     }
 
     pub(super) fn on_mouse_move(
@@ -138,6 +189,26 @@ impl TextArea {
     ) {
         if self.is_selecting {
             self.buffer.core.forget_planted();
+            if let Some(drag) = self.table_drag {
+                if let Some(hit) = self.table_hit_for_position(event.position, window)
+                    && hit.table_line == drag.table_line
+                    && hit.cell != drag.cell
+                {
+                    self.table_selection = Some(table_selection::TableCellSelection::new(
+                        drag.cell, hit.cell,
+                    ));
+                    self.buffer.set_cursor_offset(drag.offset);
+                    self.buffer.set_anchor_offset(drag.offset);
+                    self.buffer.marked_range = None;
+                    self.buffer.reveal = RevealRequest::EnsureCaretVisible;
+                    cx.notify();
+                    return;
+                }
+                // Back in the starting cell or outside the table: ordinary
+                // text selection again.
+                self.table_selection = None;
+                self.buffer.set_anchor_offset(drag.offset);
+            }
             let offset = self
                 .table_offset_for_position(event.position, window)
                 .unwrap_or_else(|| self.offset_for_position(event.position));
@@ -185,6 +256,16 @@ impl TextArea {
         position: Point<Pixels>,
         window: &Window,
     ) -> Option<usize> {
+        self.table_hit_for_position(position, window)
+            .map(|hit| hit.offset)
+    }
+
+    /// Maps a window position on a table widget to the cell under it.
+    pub(super) fn table_hit_for_position(
+        &self,
+        position: Point<Pixels>,
+        window: &Window,
+    ) -> Option<table_selection::TableHit> {
         let bounds = self.last_bounds?;
         let relative_y = (position.y - bounds.top()).max(px(0.0));
         let row = self
@@ -257,7 +338,11 @@ impl TextArea {
         );
         let column = line.source_at(local).min(text.len());
         let start = self.buffer.line_start_for(widget.start);
-        Some(self.buffer.floor_boundary(start + cell.start + column))
+        Some(table_selection::TableHit {
+            offset: self.buffer.floor_boundary(start + cell.start + column),
+            cell: (cell_row, cell_col),
+            table_line: widget.start,
+        })
     }
 
     /// Asks the shaped line under a window position about that point.

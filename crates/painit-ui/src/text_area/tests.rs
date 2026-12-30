@@ -1872,3 +1872,104 @@ fn clicking_a_scrolled_table_cell_lands_in_that_cell(cx: &mut gpui::TestAppConte
         });
     });
 }
+
+#[gpui::test]
+fn dragging_across_table_cells_selects_the_block(cx: &mut gpui::TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+
+    let source = "| A | B |\n| --- | --- |\n| x | y |\n\ntail";
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source, cx);
+        editor
+    });
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let bounds = editor.last_bounds.expect("the editor was laid out");
+            let width = super::element::content_width(bounds, editor.chrome);
+            let row = editor
+                .rows
+                .rows
+                .iter()
+                .find(|row| row.widget.is_some())
+                .copied()
+                .expect("the table row was laid out");
+            let row_top = row.top;
+            let widget_index = row.widget.expect("the table is a widget");
+            let widget = editor.widgets.get(widget_index).expect("the table widget");
+            let geometry = widget
+                .table_geometry(
+                    width,
+                    f32::from(editor.font_size),
+                    editor.embed_source.as_deref(),
+                    window,
+                )
+                .expect("the table has geometry");
+            let left = if editor.chrome.line_numbers && !editor.chrome.right_to_left {
+                bounds.left() + gpui::px(crate::editor_preview::GUTTER_WIDTH)
+            } else {
+                bounds.left()
+            };
+            let cell = |cell_row: usize, cell_col: usize| {
+                let column = geometry.columns.get(cell_col).expect("the column");
+                let row = geometry.rows.get(cell_row).expect("the row");
+                gpui::point(
+                    left + gpui::px(column.x + column.width / 2.0),
+                    bounds.top() + row_top + gpui::px(row.top + row.height / 2.0),
+                )
+            };
+            let start = cell(1, 0);
+            let end = cell(1, 1);
+            let modifiers = Modifiers::default();
+            editor.on_mouse_down(
+                &MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: start,
+                    modifiers,
+                    click_count: 1,
+                    first_mouse: false,
+                },
+                window,
+                cx,
+            );
+            editor.on_mouse_move(
+                &MouseMoveEvent {
+                    position: end,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers,
+                },
+                window,
+                cx,
+            );
+            editor.on_mouse_up(
+                &MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: end,
+                    modifiers,
+                    click_count: 1,
+                },
+                window,
+                cx,
+            );
+            let (at, range) = editor
+                .table_cell_selection()
+                .expect("the dragged cells are selected");
+            assert_eq!(
+                range,
+                painit_core::text::CellRange {
+                    top: 1,
+                    bottom: 1,
+                    start: 0,
+                    end: 1
+                }
+            );
+            assert_eq!(painit_core::text::table::copy_cells(&at, range), "x\ty");
+            assert!(editor.clear_table_selection_cells(cx));
+            assert_eq!(
+                editor.content(),
+                "| A   | B   |\n| --- | --- |\n|     |     |\n\ntail"
+            );
+        });
+    });
+}

@@ -147,6 +147,7 @@ editor:table-row-up	Table: Move row up
 editor:table-row-down	Table: Move row down
 editor:table-row-copy	Table: Duplicate row
 editor:table-row-delete	Table: Delete row
+editor:table-cell-clear	Table: Clear cells
 editor:table-col-before	Table: Add column to the left
 editor:table-col-after	Table: Add column to the right
 editor:table-col-left	Table: Move column left

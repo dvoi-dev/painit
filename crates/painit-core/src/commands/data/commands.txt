@@ -110,6 +110,7 @@ editor:table-row-up
 editor:table-row-down
 editor:table-row-delete
 editor:table-row-duplicate
+editor:table-cell-clear
 editor:table-col-before
 editor:table-col-after
 editor:table-col-left

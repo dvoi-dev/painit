@@ -2113,8 +2113,14 @@ impl TextBuffer {
         let Some(edit) = table::apply(&at, cmd) else {
             return false;
         };
+        self.apply_table_edit(&at, edit)
+    }
+
+    /// Writes a prepared table edit over the table at `at` as one undo
+    /// step, leaving the cursor where the edit says.
+    pub fn apply_table_edit(&mut self, at: &table::TableAt, edit: table::TableEdit) -> bool {
         let cursor = at.span.start + edit.cursor;
-        self.edit_many(vec![(at.span, edit.text)], cursor, None)
+        self.edit_many(vec![(at.span.clone(), edit.text)], cursor, None)
     }
 
     /// `editor:insert-table`: a blank line and an empty two-by-two table,

@@ -104,6 +104,8 @@ pub(super) struct EditorMenuContext {
     pub(super) link: LinkActionContext,
     /// Whether the Table submenu is offered.
     pub(super) table: TableContext,
+    /// Whether a block of table cells is selected.
+    pub(super) table_selection: bool,
     /// Rows the spellcheck section adds, zero when there is none.
     pub(super) spellcheck_rows: u16,
 }
@@ -150,11 +152,14 @@ pub(super) fn estimate_editor_menu_height(context: EditorMenuContext) -> f32 {
         TableContext::Outside => 0,
         TableContext::Inside => 1,
     };
-    let rows = link_rows + 2 + 3 + table_rows + 4 + 1 + context.spellcheck_rows;
+    let selection_rows: u16 = if context.table_selection { 3 } else { 0 };
+    let selection_dividers: u16 = u16::from(context.table_selection);
+    let rows = link_rows + 2 + 3 + table_rows + 4 + 1 + context.spellcheck_rows + selection_rows;
     let dividers: u16 = match context.link {
         LinkActionContext::None => 3,
         LinkActionContext::Internal | LinkActionContext::External => 4,
-    } + u16::from(context.spellcheck_rows > 0);
+    } + u16::from(context.spellcheck_rows > 0)
+        + selection_dividers;
     menu_card_height(rows, dividers)
 }
 
@@ -181,7 +186,7 @@ fn submenu_height(kind: EditorSubmenu) -> f32 {
         EditorSubmenu::Format => (8, 1),
         EditorSubmenu::Paragraph => (11, 2),
         EditorSubmenu::Insert => (8, 0),
-        EditorSubmenu::Table => (15, 2),
+        EditorSubmenu::Table => (16, 3),
     };
     menu_card_height(rows, dividers)
 }
@@ -195,8 +200,11 @@ fn submenu_trigger_offset(context: EditorMenuContext, kind: EditorSubmenu) -> f3
     };
     // "Add link" and "Add external link", followed by a divider, precede the
     // submenu trigger rows.
-    let rows_before = link_rows + 2;
-    let dividers_before = link_dividers + 1;
+    let selection_rows: u16 = if context.table_selection { 3 } else { 0 };
+    let selection_dividers: u16 = u16::from(context.table_selection);
+    let rows_before = context.spellcheck_rows + selection_rows + link_rows + 2;
+    let dividers_before =
+        u16::from(context.spellcheck_rows > 0) + selection_dividers + link_dividers + 1;
     let trigger_index: u16 = match kind {
         EditorSubmenu::Format => 0,
         EditorSubmenu::Paragraph => 1,
@@ -250,9 +258,11 @@ impl WorkspaceView {
         let viewport = window.viewport_size();
         let link = link_action_context(link_target);
         let table = self.editor_table_context(cx);
+        let table_selection = self.editor.read(cx).has_table_cell_selection();
         let context = EditorMenuContext {
             link,
             table,
+            table_selection,
             spellcheck_rows: spellcheck_menu_rows(misspelling.is_some(), suggestions.len()),
         };
         let menu_height = estimate_editor_menu_height(context);
@@ -332,6 +342,10 @@ impl WorkspaceView {
         let mut card = self.editor_menu_card("editor-menu-card", EDITOR_CONTEXT_MENU_WIDTH);
         if let Some(misspelling) = misspelling {
             card = self.render_editor_spellcheck_items(card, misspelling, suggestions, cx);
+            card = card.child(self.editor_menu_divider());
+        }
+        if context.table_selection {
+            card = self.render_editor_table_selection_items(card, cx);
             card = card.child(self.editor_menu_divider());
         }
         if let Some(target) = link_target {
@@ -512,6 +526,56 @@ impl WorkspaceView {
             }),
             cx,
         ))
+    }
+
+    /// Actions offered at the top of the menu while a block of table cells
+    /// is selected.
+    fn render_editor_table_selection_items(
+        &self,
+        mut card: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let items = [
+            (
+                "editor-menu-clear-cells",
+                IconName::SquareDashed,
+                "Clear cells",
+                painit_core::text::TableCommand::CellClear,
+            ),
+            (
+                "editor-menu-delete-rows",
+                IconName::Trash2,
+                "Delete rows",
+                painit_core::text::TableCommand::RowDelete,
+            ),
+            (
+                "editor-menu-delete-columns",
+                IconName::Trash2,
+                "Delete columns",
+                painit_core::text::TableCommand::ColDelete,
+            ),
+        ];
+        for (id, glyph, label, command) in items {
+            let state = if self.editor.read(cx).table_command_applies(command) {
+                MenuItemState::Enabled
+            } else {
+                MenuItemState::Disabled
+            };
+            card = card.child(self.editor_menu_item(
+                id,
+                glyph,
+                label,
+                state,
+                SubmenuDismiss::Close,
+                cx.listener(move |this, _event, _window, cx| {
+                    this.run_editor_menu_action(cx, |editor, cx| {
+                        editor.table_command(command, cx);
+                    });
+                }),
+                cx,
+            ));
+        }
+        card
     }
 
     fn render_editor_link_items(
@@ -819,6 +883,12 @@ impl WorkspaceView {
     }
 
     fn render_table_submenu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let cell_items = [TableMenuItem {
+            id: "editor-table-cell-clear",
+            glyph: IconName::SquareDashed,
+            label: "Clear cells",
+            command: painit_core::text::TableCommand::CellClear,
+        }];
         let row_items = [
             TableMenuItem {
                 id: "editor-table-row-before",
@@ -916,6 +986,8 @@ impl WorkspaceView {
             },
         ];
         let mut card = self.editor_menu_card("editor-submenu-table", EDITOR_SUBMENU_WIDTH);
+        card = self.render_table_menu_group(card, &cell_items, cx);
+        card = card.child(self.editor_menu_divider());
         card = self.render_table_menu_group(card, &row_items, cx);
         card = card.child(self.editor_menu_divider());
         card = self.render_table_menu_group(card, &column_items, cx);

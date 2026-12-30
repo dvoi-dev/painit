@@ -372,9 +372,17 @@ impl TextArea {
             let to = selection.end.min(end).saturating_sub(start);
             (from < to).then_some(from..to)
         };
+        let cell_selection = self.table_selection.and_then(|selection| {
+            let at = painit_core::text::table::table_at(&widget.source, relative)?;
+            selection
+                .range()
+                .clamp(at.table.rows.len(), at.table.columns())
+                .filter(|range| range.cell_count() > 1)
+        });
         widget.editing = Some(editor_widgets::TableCaret {
             cursor: relative,
             selection: relative_selection,
+            cell_selection,
             focused: self.focus_handle.is_focused(window),
         });
         if let Some(height) = self.layout.widget_heights.get_mut(index) {
