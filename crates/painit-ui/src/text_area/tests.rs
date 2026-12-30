@@ -1011,6 +1011,40 @@ fn a_rendered_table_keeps_editing_state_for_its_active_cell(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn a_table_being_edited_fits_its_row_height(cx: &mut gpui::TestAppContext) {
+    let source = "## Tabelle\n\n| Spalte A | Spalte B |  |\n| --- | --- | --- |\n| 1 | 2 |  |\n| 3 | 4 |  |\n|  |  |  |";
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source, cx);
+        editor
+    });
+    let cell = source.find('1').expect("the table has a cell");
+    visual.update(|_window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_selection(cell, cell, cx);
+        });
+    });
+    visual.run_until_parked();
+    let table = visual
+        .debug_bounds("preview-table")
+        .expect("the edited table is drawn");
+    let row_height = editor.read_with(&*visual, |editor, _| {
+        editor
+            .rows
+            .rows
+            .iter()
+            .find(|row| row.widget.is_some())
+            .map(|row| row.height)
+            .expect("the table has a row")
+    });
+    // The table's bounds exclude its 6px top and bottom margins.
+    assert!(
+        table.size.height + gpui::px(12.0) <= row_height + gpui::px(0.5),
+        "the edited table {table:?} is taller than its row {row_height:?}"
+    );
+}
+
+#[gpui::test]
 fn a_found_match_in_a_rendered_table_stays_selected(cx: &mut gpui::TestAppContext) {
     let source = "| A | B |\n| --- | --- |\n| x | y |";
     let (editor, visual) = cx.add_window_view(|_window, cx| {
@@ -1794,7 +1828,12 @@ fn clicking_a_scrolled_table_cell_lands_in_that_cell(cx: &mut gpui::TestAppConte
             let widget_index = row.widget.expect("the table is a widget");
             let widget = editor.widgets.get(widget_index).expect("the table widget");
             let geometry = widget
-                .table_geometry(width, f32::from(editor.font_size), window)
+                .table_geometry(
+                    width,
+                    f32::from(editor.font_size),
+                    editor.embed_source.as_deref(),
+                    window,
+                )
                 .expect("the table has geometry");
             let handle = editor
                 .layout

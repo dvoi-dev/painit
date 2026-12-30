@@ -161,7 +161,12 @@ fn active_table_cell_overlay(
     let caret = widget.editing.as_ref()?;
     let (cell_row, cell_col, cell_range) = widget.active_table_cell()?;
     let cell_text = widget.source.get(cell_range.clone())?;
-    let geometry = widget.table_geometry(width, f32::from(input.font_size), window)?;
+    let geometry = widget.table_geometry(
+        width,
+        f32::from(input.font_size),
+        input.embed_source.as_deref(),
+        window,
+    )?;
     let (x, y, cell_width, cell_height) = geometry.cell_text_rect(cell_row, cell_col)?;
     let scroll_x = scroll.map_or(px(0.0), |handle| handle.offset().x);
     let cursor = caret

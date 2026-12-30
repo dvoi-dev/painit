@@ -503,7 +503,7 @@ impl Widget {
                 let active = self.active_table_cell().and_then(|(row, col, range)| {
                     self.source.get(range).map(|text| (row, col, text))
                 });
-                table_height(&self.source, width, font_size, active, window)
+                table_height(&self.source, width, font_size, active, embed, window)
             }
             WidgetKind::Callout => {
                 let inner_width = (width - 28.0).max(font_size);
@@ -539,6 +539,7 @@ impl Widget {
         &self,
         width: Pixels,
         font_size: f32,
+        embed: Option<&dyn EmbedResolver>,
         window: &Window,
     ) -> Option<TableGeometry> {
         let active = self
@@ -549,6 +550,7 @@ impl Widget {
             f32::from(width).max(1.0),
             font_size,
             active,
+            embed,
             window,
         )
     }
@@ -717,12 +719,30 @@ fn table_height(
     width: f32,
     font_size: f32,
     active_cell: Option<(usize, usize, &str)>,
+    embed: Option<&dyn EmbedResolver>,
     window: &Window,
 ) -> Pixels {
-    table_geometry(source, width, font_size, active_cell, window).map_or_else(
+    table_geometry(source, width, font_size, active_cell, embed, window).map_or_else(
         || px(font_size * LINE_HEIGHT_NORMAL),
         |geometry| geometry.height,
     )
+}
+
+/// One cell's content, as the table geometry measures it.
+enum CellContent<'a> {
+    /// Parsed inline spans, laid out the way the renderer lays them out.
+    Inlines(&'a [preview::InlineSpan]),
+    /// Raw cell source, which an active cell edits and `table_cell_raw` hides.
+    Raw(String),
+}
+
+/// One flex item a rendered cell line holds: its size and whether a space
+/// separates it from its neighbours.
+struct CellToken {
+    width: f32,
+    height: f32,
+    start_space: bool,
+    end_space: bool,
 }
 
 /// Where a pipe table's rows and columns sit, matching
@@ -740,6 +760,7 @@ fn table_geometry(
     width: f32,
     font_size: f32,
     active_cell: Option<(usize, usize, &str)>,
+    embed: Option<&dyn EmbedResolver>,
     window: &Window,
 ) -> Option<TableGeometry> {
     // Every constant here mirrors a value in `preview::render::render_table`.
@@ -765,43 +786,48 @@ fn table_geometry(
         .len()
         .max(body.iter().map(Vec::len).max().unwrap_or(0))
         .max(1);
-    let mut display: Vec<Vec<String>> = Vec::with_capacity(row_count);
+    let mut contents: Vec<Vec<CellContent<'_>>> = Vec::with_capacity(row_count);
+    let mut chars = vec![0_usize; columns];
     for row in 0..row_count {
         let mut cells = Vec::with_capacity(columns);
         for col in 0..columns {
-            let cell = match active_cell {
+            let active = match active_cell {
                 Some((active_row, active_col, text)) if active_row == row && active_col == col => {
-                    text.to_owned()
+                    Some(text)
                 }
-                _ => {
-                    let parsed_cell = if row == 0 {
-                        header.get(col)
-                    } else {
-                        body.get(row.saturating_sub(1)).and_then(|r| r.get(col))
-                    };
-                    parsed_cell.map_or_else(
-                        || {
+                _ => None,
+            };
+            let content = if let Some(text) = active {
+                CellContent::Raw(text.to_owned())
+            } else {
+                let parsed_cell = if row == 0 {
+                    header.get(col)
+                } else {
+                    body.get(row.saturating_sub(1)).and_then(|r| r.get(col))
+                };
+                parsed_cell.map_or_else(
+                    || {
+                        CellContent::Raw(
                             raw_rows
                                 .get(row)
                                 .and_then(|r| r.get(col))
                                 .cloned()
-                                .unwrap_or_default()
-                        },
-                        |inlines| preview::inlines_text(inlines),
-                    )
-                }
+                                .unwrap_or_default(),
+                        )
+                    },
+                    |inlines| CellContent::Inlines(inlines.as_slice()),
+                )
             };
-            cells.push(cell);
-        }
-        display.push(cells);
-    }
-    let mut chars = vec![0_usize; columns];
-    for row in &display {
-        for (column, cell) in row.iter().enumerate() {
-            if let Some(width) = chars.get_mut(column) {
-                *width = (*width).max(cell.chars().count());
+            let count = match &content {
+                CellContent::Inlines(inlines) => preview::inlines_chars(inlines),
+                CellContent::Raw(text) => text.chars().count(),
+            };
+            if let Some(slot) = chars.get_mut(col) {
+                *slot = (*slot).max(count);
             }
+            cells.push(content);
         }
+        contents.push(cells);
     }
     let basis: Vec<f32> = chars
         .iter()
@@ -830,16 +856,16 @@ fn table_geometry(
     }
     let mut rows_geometry = Vec::with_capacity(row_count);
     let mut top = MARGIN_Y + BORDER;
-    for (index, row) in display.iter().enumerate() {
+    for (index, row) in contents.iter().enumerate() {
         if index > 0 {
             // Body rows draw `border_t_1`.
             top += BORDER;
         }
         let font = if index == 0 { &semibold } else { &normal };
-        let wrapped = row
+        let content_height = row
             .iter()
             .enumerate()
-            .map(|(column, cell)| {
+            .map(|(column, content)| {
                 let column_width = widths
                     .get(column)
                     .copied()
@@ -852,11 +878,18 @@ fn table_geometry(
                     0.0
                 };
                 let cell_width = CELL_PAD_X.mul_add(-2.0, column_width - border).max(1.0);
-                wrapped_lines_in(cell, font, font_size, cell_width, window)
+                cell_content_height(
+                    content,
+                    font,
+                    font_size,
+                    line_height,
+                    cell_width,
+                    embed,
+                    window,
+                )
             })
-            .max()
-            .unwrap_or(0);
-        let height = (wrapped as f32).mul_add(line_height, CELL_PAD_Y * 2.0);
+            .fold(0.0_f32, f32::max);
+        let height = CELL_PAD_Y.mul_add(2.0, content_height);
         rows_geometry.push(TableRowGeometry { top, height });
         top += height;
     }
@@ -866,6 +899,402 @@ fn table_geometry(
         rows: rows_geometry,
         height,
     })
+}
+
+/// How tall a cell's content is drawn at `width`.
+///
+/// Mirrors `preview::render_inlines`: a text-only cell is one shaped block
+/// that wraps natively, and any other cell is a flex-wrap row of words and
+/// atomic inline widgets.
+fn cell_content_height(
+    content: &CellContent<'_>,
+    font: &gpui::Font,
+    font_size: f32,
+    line_height: f32,
+    width: f32,
+    embed: Option<&dyn EmbedResolver>,
+    window: &Window,
+) -> f32 {
+    match content {
+        CellContent::Raw(text) => {
+            // `table_cell_raw` draws every space-terminated word as its own
+            // flex item, so each word wraps on its own.
+            let items: Vec<(f32, f32)> = text
+                .split_inclusive(' ')
+                .filter(|word| !word.is_empty())
+                .map(|word| (text_width(word, font, font_size, window), line_height))
+                .collect();
+            flex_height(&items, width)
+        }
+        CellContent::Inlines(inlines) => {
+            if inlines.is_empty() {
+                return 0.0;
+            }
+            if text_only_cell(inlines) {
+                let text = preview::inlines_text(inlines);
+                return wrapped_lines_in(&text, font, font_size, width, window) as f32
+                    * line_height;
+            }
+            let clusters =
+                cell_clusters(inlines, font, font_size, line_height, width, embed, window);
+            flex_height(&clusters, width)
+        }
+    }
+}
+
+/// Whether `preview::render_inlines` draws the cell as one shaped text block.
+fn text_only_cell(inlines: &[preview::InlineSpan]) -> bool {
+    !inlines.is_empty()
+        && inlines.iter().all(|span| {
+            matches!(
+                span,
+                preview::InlineSpan::Text(_)
+                    | preview::InlineSpan::Bold(_)
+                    | preview::InlineSpan::Italic(_)
+                    | preview::InlineSpan::Strike(_)
+            )
+        })
+}
+
+/// The flex items a rendered cell lays out: adjacent inline tokens with no
+/// space between them form one unbreakable cluster, as
+/// `preview::render_inlines_wrapped` groups them.
+fn cell_clusters(
+    inlines: &[preview::InlineSpan],
+    font: &gpui::Font,
+    font_size: f32,
+    line_height: f32,
+    width: f32,
+    embed: Option<&dyn EmbedResolver>,
+    window: &Window,
+) -> Vec<(f32, f32)> {
+    let tokens = cell_tokens(inlines, font, font_size, line_height, width, embed, window);
+    let mut clusters: Vec<(f32, f32)> = Vec::new();
+    let mut prev_end_space = true;
+    for token in tokens {
+        if !prev_end_space
+            && !token.start_space
+            && let Some(last) = clusters.last_mut()
+        {
+            last.0 += token.width;
+            last.1 = last.1.max(token.height);
+            prev_end_space = token.end_space;
+            continue;
+        }
+        clusters.push((token.width, token.height));
+        prev_end_space = token.end_space;
+    }
+    clusters
+}
+
+/// Pushes `text` as word-sized tokens, as `preview::push_words` does.
+fn push_cell_words(
+    tokens: &mut Vec<CellToken>,
+    text: &str,
+    font: &gpui::Font,
+    font_size: f32,
+    line_height: f32,
+    extra_width: f32,
+    window: &Window,
+) {
+    for word in text.split_inclusive(char::is_whitespace) {
+        if word.is_empty() {
+            continue;
+        }
+        tokens.push(CellToken {
+            width: text_width(word, font, font_size, window) + extra_width,
+            height: line_height,
+            start_space: word.starts_with(char::is_whitespace),
+            end_space: word.ends_with(char::is_whitespace),
+        });
+    }
+}
+
+/// One atomic inline item, which never merges with its neighbours.
+const fn cell_atomic(width: f32, height: f32) -> CellToken {
+    CellToken {
+        width,
+        height,
+        start_space: false,
+        end_space: false,
+    }
+}
+
+/// The inline tokens of one cell, mirroring `preview::render_inlines_wrapped`.
+fn cell_tokens(
+    inlines: &[preview::InlineSpan],
+    font: &gpui::Font,
+    font_size: f32,
+    line_height: f32,
+    width: f32,
+    embed: Option<&dyn EmbedResolver>,
+    window: &Window,
+) -> Vec<CellToken> {
+    use preview::InlineSpan;
+    let mut tokens = Vec::new();
+    for span in inlines {
+        match span {
+            InlineSpan::Text(text) | InlineSpan::Strike(text) => {
+                push_cell_words(&mut tokens, text, font, font_size, line_height, 0.0, window);
+            }
+            InlineSpan::Bold(text) => {
+                let mut bold = font.clone();
+                bold.weight = gpui::FontWeight::BOLD;
+                push_cell_words(
+                    &mut tokens,
+                    text,
+                    &bold,
+                    font_size,
+                    line_height,
+                    0.0,
+                    window,
+                );
+            }
+            InlineSpan::Italic(text) => {
+                let mut italic = font.clone();
+                italic.style = gpui::FontStyle::Italic;
+                italic.weight = gpui::FontWeight::NORMAL;
+                push_cell_words(
+                    &mut tokens,
+                    text,
+                    &italic,
+                    font_size,
+                    line_height,
+                    0.0,
+                    window,
+                );
+            }
+            InlineSpan::Highlight { text, .. } => {
+                // `px(2.0)` on each side of every word.
+                push_cell_words(&mut tokens, text, font, font_size, line_height, 4.0, window);
+            }
+            InlineSpan::Code(code) => {
+                let mut mono = gpui::font(crate::fonts::mono());
+                mono.weight = font.weight;
+                mono.style = font.style;
+                tokens.push(cell_atomic(
+                    text_width(code, &mono, font_size, window) + 10.0,
+                    line_height + 2.0,
+                ));
+            }
+            InlineSpan::Math { tex, display } => {
+                let formula = if *display {
+                    painit_rich::math::typeset_block(tex)
+                } else {
+                    painit_rich::math::typeset_inline(tex)
+                };
+                tokens.push(match formula {
+                    Ok(formula) => cell_atomic(
+                        formula.width as f32 * font_size,
+                        formula.total_height() as f32 * font_size,
+                    ),
+                    Err(_) => {
+                        let mut mono = gpui::font(crate::fonts::mono());
+                        mono.weight = font.weight;
+                        mono.style = font.style;
+                        cell_atomic(text_width(tex, &mono, font_size * 0.8, window), line_height)
+                    }
+                });
+            }
+            InlineSpan::Tag(tag) => {
+                // `px(6.0)`, `py(1.0)` and a 1px border on every side.
+                tokens.push(cell_atomic(
+                    text_width(tag, font, font_size * 0.85, window) + 14.0,
+                    line_height + 4.0,
+                ));
+            }
+            InlineSpan::WikiLink { label, .. } | InlineSpan::Link { text: label, .. } => {
+                push_cell_words(
+                    &mut tokens,
+                    label,
+                    font,
+                    font_size,
+                    line_height,
+                    0.0,
+                    window,
+                );
+            }
+            InlineSpan::Embed(target) => {
+                if target.image
+                    && !media::is_remote(&target.target)
+                    && let Some(resolver) = embed
+                    && let Some(path) = resolver
+                        .resolve(target.target.split('#').next().unwrap_or(&target.target))
+                        .and_then(|path| resolver.absolute(&path))
+                {
+                    let (width, height) = image_token_size(
+                        &path,
+                        target.width,
+                        target.height,
+                        Some(width),
+                        font_size * 8.0,
+                        6.0,
+                    );
+                    tokens.push(cell_atomic(width, height));
+                    continue;
+                }
+                let label = target
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| format!("![[{}]]", target.target));
+                tokens.push(cell_atomic(
+                    text_width(&label, font, font_size, window) + 8.0,
+                    line_height,
+                ));
+            }
+            InlineSpan::Image { src, alt, .. } => {
+                let target = src.split('#').next().unwrap_or(src);
+                if media::is_remote(target) {
+                    let label = if alt.is_empty() { target } else { alt };
+                    tokens.push(cell_atomic(
+                        text_width(label, font, font_size, window) + 8.0,
+                        line_height,
+                    ));
+                    continue;
+                }
+                let resolved = match embed {
+                    Some(resolver) => resolver
+                        .resolve(target)
+                        .and_then(|path| resolver.absolute(&path)),
+                    None => Some(PathBuf::from(target)),
+                };
+                if let Some(path) = resolved {
+                    let (width, height) =
+                        image_token_size(&path, None, None, None, font_size * 8.0, 2.0);
+                    tokens.push(cell_atomic(width, height));
+                } else {
+                    let label = if alt.is_empty() { src } else { alt };
+                    tokens.push(cell_atomic(
+                        text_width(label, font, font_size, window) + 8.0,
+                        line_height,
+                    ));
+                }
+            }
+            InlineSpan::Html { children, .. } => {
+                let text = preview::inlines_text(children);
+                let height =
+                    wrapped_lines_in(&text, font, font_size, width, window) as f32 * line_height;
+                tokens.push(cell_atomic(width, height));
+            }
+            InlineSpan::LineBreak => tokens.push(CellToken {
+                width,
+                height: 0.0,
+                start_space: true,
+                end_space: true,
+            }),
+            InlineSpan::FootnoteRef { number, .. } => {
+                let label = format!("[{number}]");
+                tokens.push(cell_atomic(
+                    text_width(&label, font, font_size * 0.75, window),
+                    line_height,
+                ));
+            }
+            InlineSpan::BlockRef(id) => {
+                let label = format!("^{id}");
+                tokens.push(cell_atomic(
+                    text_width(&label, font, font_size * 0.8, window) + 8.0,
+                    line_height,
+                ));
+            }
+        }
+    }
+    tokens
+}
+
+/// The height of a flex-wrap row of `items` at `width`.
+fn flex_height(items: &[(f32, f32)], width: f32) -> f32 {
+    let mut total = 0.0_f32;
+    let mut line_width = 0.0_f32;
+    let mut line_height = 0.0_f32;
+    let mut line_started = false;
+    for &(item_width, item_height) in items {
+        if line_started && line_width + item_width > width {
+            total += line_height;
+            line_width = 0.0;
+            line_height = 0.0;
+        }
+        line_width += item_width;
+        line_height = line_height.max(item_height);
+        line_started = true;
+    }
+    if line_started {
+        total += line_height;
+    }
+    total
+}
+
+/// The drawn size of an image inside a table cell, mirroring the `img`
+/// element's layout: an intrinsic size, explicit `|width`/`|height` hints,
+/// a height cap and the wrapper's vertical margin.
+fn image_token_size(
+    path: &std::path::Path,
+    explicit_width: Option<f32>,
+    explicit_height: Option<f32>,
+    max_width: Option<f32>,
+    max_height: f32,
+    margin_y: f32,
+) -> (f32, f32) {
+    let (intrinsic_width, intrinsic_height) = image_size(path).unwrap_or((0.0, 0.0));
+    let (mut width, mut height) = match (explicit_width, explicit_height) {
+        (Some(width), Some(height)) => (width, height),
+        (Some(width), None) => (
+            width,
+            if intrinsic_width > 0.0 {
+                intrinsic_height * width / intrinsic_width
+            } else {
+                0.0
+            },
+        ),
+        (None, Some(height)) => (
+            if intrinsic_height > 0.0 {
+                intrinsic_width * height / intrinsic_height
+            } else {
+                0.0
+            },
+            height,
+        ),
+        (None, None) => (intrinsic_width, intrinsic_height),
+    };
+    if explicit_height.is_none() && height > max_height {
+        height = max_height;
+        width = if intrinsic_height > 0.0 {
+            intrinsic_width * max_height / intrinsic_height
+        } else {
+            0.0
+        };
+    }
+    if let Some(max_width) = max_width {
+        width = width.min(max_width);
+    }
+    (width, margin_y.mul_add(2.0, height))
+}
+
+/// The drawn width of a run of text, measured with the same text system that
+/// lays rendered inline text out.
+fn text_width(text: &str, font: &gpui::Font, font_size: f32, window: &Window) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    let run = gpui::TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color: gpui::Hsla::default(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_text(
+            SharedString::from(text.to_owned()),
+            px(font_size),
+            &[run],
+            None,
+            None,
+        )
+        .ok()
+        .and_then(|lines| lines.first().map(|line| f32::from(line.width())))
+        .unwrap_or(0.0)
 }
 
 /// How many lines one cell's text occupies at `width`, measured with the same
@@ -878,7 +1307,8 @@ fn wrapped_lines_in(
     window: &Window,
 ) -> usize {
     if cell.trim().is_empty() {
-        return 0;
+        // A cell that holds only whitespace still draws one text line.
+        return usize::from(!cell.is_empty());
     }
     let run = gpui::TextRun {
         len: cell.len(),

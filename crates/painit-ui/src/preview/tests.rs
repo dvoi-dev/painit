@@ -1771,3 +1771,133 @@ fn live_preview_tables_fit_their_row_height(cx: &mut gpui::TestAppContext) {
         );
     }
 }
+
+/// A resolver that maps three generated test images into a temp directory.
+struct TableImageResolver {
+    square: PathBuf,
+    wide: PathBuf,
+    tall: PathBuf,
+}
+
+impl TableImageResolver {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("temp dir").keep();
+        let save = |name: &str, width: u32, height: u32| {
+            let path = dir.join(name);
+            let image =
+                image::RgbaImage::from_pixel(width, height, image::Rgba([200, 100, 50, 255]));
+            image.save(&path).expect("save test image");
+            path
+        };
+        Self {
+            square: save("square.png", 128, 128),
+            wide: save("wide.png", 400, 100),
+            tall: save("tall.png", 100, 400),
+        }
+    }
+}
+
+impl EmbedResolver for TableImageResolver {
+    fn resolve(&self, target: &str) -> Option<String> {
+        matches!(target, "square.png" | "wide.png" | "tall.png").then(|| target.to_owned())
+    }
+
+    fn read(&self, _path: &str) -> Option<String> {
+        None
+    }
+
+    fn absolute(&self, path: &str) -> Option<PathBuf> {
+        match path {
+            "square.png" => Some(self.square.clone()),
+            "wide.png" => Some(self.wide.clone()),
+            "tall.png" => Some(self.tall.clone()),
+            _ => None,
+        }
+    }
+}
+
+struct LiveTableImageProbe {
+    source: String,
+    width: f32,
+    scroll: gpui::ScrollHandle,
+    resolver: Rc<TableImageResolver>,
+}
+
+impl gpui::Render for LiveTableImageProbe {
+    fn render(
+        &mut self,
+        window: &mut gpui::Window,
+        _cx: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        use gpui::{InteractiveElement as _, ParentElement as _, Styled as _};
+
+        let theme = Theme::default();
+        let widget = crate::editor_widgets::detect(&self.source, 99).remove(0);
+        let embed: Rc<dyn EmbedResolver> = self.resolver.clone();
+        let height = widget.height(
+            gpui::px(self.width),
+            16.0,
+            gpui::px(24.0),
+            &theme,
+            Some(embed.as_ref()),
+            window,
+        );
+        let element = widget.element(&theme, 16.0, Some(&embed), None, Some(&self.scroll));
+        gpui::div()
+            .w(gpui::px(self.width))
+            .h(height)
+            .font(gpui::font(crate::fonts::UI_FONT))
+            .text_size(gpui::px(16.0))
+            .line_height(gpui::px(24.0))
+            .overflow_hidden()
+            .debug_selector(|| "row-probe".into())
+            .child(element)
+    }
+}
+
+#[gpui::test]
+fn live_preview_tables_fit_their_row_height_with_spaces_and_images(cx: &mut gpui::TestAppContext) {
+    let resolver = Rc::new(TableImageResolver::new());
+    let sources = [
+        // Cells holding only spaces still draw a line, as the table does.
+        "| Spalte A | Spalte B |  |\n| --- | --- | --- |\n| 1 | 2 |  |\n| 3 | 4 |  |\n|  |  |  |",
+        "| Spalte A | Spalte B |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| | |",
+        // Images in cells, alone and with text around them.
+        "| Bild | Text |\n| --- | --- |\n| ![[square.png]] | hallo |",
+        "| Bild | Text |\n| --- | --- |\n| ![[wide.png]] | hallo |",
+        "| Bild | Text |\n| --- | --- |\n| ![[tall.png]] | hallo |",
+        "| Bild | Text |\n| --- | --- |\n| ![alt](square.png) | hallo |",
+        "| Bild | Text |\n| --- | --- |\n| ![alt](tall.png) | hallo |",
+        "| Bild | Text |\n| --- | --- |\n| ![[wide.png]] caption text | hallo |",
+        // Inline widgets with padding of their own.
+        "| Code | B |\n| --- | --- |\n| `let x = 1` | x |",
+        "| Tag | B |\n| --- | --- |\n| #tag | x |",
+        "| Code | Tag |\n| --- | --- |\n| `let x = 1` | #tag |",
+        // Long text that wraps at a narrow width.
+        "| A | B |\n| --- | --- |\n| ein langer Text der umbrechen muss | x |",
+    ];
+    for source in sources {
+        for width in [360.0_f32, 900.0] {
+            let (_view, visual) = cx.add_window_view(|_window, _cx| LiveTableImageProbe {
+                source: source.to_owned(),
+                width,
+                scroll: gpui::ScrollHandle::new(),
+                resolver: resolver.clone(),
+            });
+            visual.update(|window, _| window.refresh());
+            visual.run_until_parked();
+            let row = visual.debug_bounds("row-probe").expect("row bounds");
+            let table = visual.debug_bounds("preview-table").expect("table bounds");
+            // The table's bounds exclude its 6px top and bottom margins.
+            let needed = table.size.height + gpui::px(12.0);
+            assert!(
+                needed <= row.size.height + gpui::px(0.5),
+                "width={width} source={source:?}: table {table:?} taller than row {row:?}"
+            );
+            assert!(
+                row.size.height - needed <= gpui::px(1.0),
+                "width={width} source={source:?}: row {row:?} taller than table {table:?}"
+            );
+        }
+    }
+}

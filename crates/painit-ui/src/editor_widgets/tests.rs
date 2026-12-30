@@ -89,7 +89,7 @@ fn table_geometry_locates_cells_and_their_text_rects(cx: &mut gpui::TestAppConte
     let widget = detect(source, 99).remove(0);
     with_window(cx, |window| {
         let geometry = widget
-            .table_geometry(px(400.0), 16.0, window)
+            .table_geometry(px(400.0), 16.0, None, window)
             .expect("a table has geometry");
         assert_eq!(geometry.columns.len(), 2);
         assert_eq!(geometry.rows.len(), 2);
@@ -119,7 +119,7 @@ fn the_active_cell_reads_its_source_text(cx: &mut gpui::TestAppContext) {
     let mut widget = detect(source, 99).remove(0);
     with_window(cx, |window| {
         let parsed_width = widget
-            .table_geometry(px(900.0), 16.0, window)
+            .table_geometry(px(900.0), 16.0, None, window)
             .expect("a table has geometry")
             .columns
             .first()
@@ -138,7 +138,7 @@ fn the_active_cell_reads_its_source_text(cx: &mut gpui::TestAppContext) {
             Some((1, 0, "**bold**"))
         );
         let editing_width = widget
-            .table_geometry(px(900.0), 16.0, window)
+            .table_geometry(px(900.0), 16.0, None, window)
             .expect("a table has geometry")
             .columns
             .first()
@@ -247,7 +247,7 @@ fn a_table_widget_keeps_its_natural_width_and_scrolls(cx: &mut gpui::TestAppCont
         assert!(wide >= one_line, "{wide:?} < {one_line:?}");
         assert!(narrow >= one_line, "{narrow:?} < {one_line:?}");
         let geometry = widget
-            .table_geometry(px(360.0), 16.0, window)
+            .table_geometry(px(360.0), 16.0, None, window)
             .expect("a table has geometry");
         let total: f32 = geometry
             .columns
@@ -279,6 +279,20 @@ fn a_table_widget_is_tall_enough_for_all_its_rows_and_its_bottom_border(
             f32::from(height) >= expected - 0.01,
             "{height:?} < {expected}"
         );
+    });
+}
+
+#[gpui::test]
+fn a_cell_of_spaces_is_as_tall_as_a_cell_of_text(cx: &mut gpui::TestAppContext) {
+    let source = "| a | b |\n| --- | --- |\n| 1 | 2 |\n|  |  |";
+    let widget = detect(source, 99).remove(0);
+    with_window(cx, |window| {
+        let geometry = widget
+            .table_geometry(px(400.0), 16.0, None, window)
+            .expect("a table has geometry");
+        let text = geometry.rows.get(1).expect("a body row");
+        let blank = geometry.rows.get(2).expect("a blank row");
+        assert_eq!(blank.height, text.height);
     });
 }
 

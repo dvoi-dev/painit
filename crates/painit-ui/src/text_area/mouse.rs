@@ -197,7 +197,12 @@ impl TextArea {
             return None;
         }
         let width = content_width(bounds, self.chrome);
-        let geometry = widget.table_geometry(width, f32::from(self.font_size), window)?;
+        let geometry = widget.table_geometry(
+            width,
+            f32::from(self.font_size),
+            self.embed_source.as_deref(),
+            window,
+        )?;
         let left = if self.chrome.line_numbers && !self.chrome.right_to_left {
             bounds.left() + px(editor_preview::GUTTER_WIDTH)
         } else {
