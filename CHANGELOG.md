@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Screen reader support and keyboard focus: workspace controls expose AccessKit roles, names, and state, Tab and F6 move focus, and focused controls show a visible ring ([Accessibility](docs/user/accessibility.md)).
+
 ## [0.16.10] - 2026-12-29
 
 ### Fixed

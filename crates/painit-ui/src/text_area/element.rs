@@ -10,11 +10,27 @@ impl Render for TextArea {
         self.rendered_width = Some(width);
         let single_line = self.buffer.mode == InputMode::SingleLine;
         let key_context = self.key_context;
+        let a11y_label = self.a11y_label.clone().unwrap_or_else(|| {
+            if self.placeholder.is_empty() {
+                SharedString::from("Text input")
+            } else {
+                self.placeholder.clone()
+            }
+        });
         let mut root = div()
-            .id(self.key_context)
+            .id(ElementId::NamedInteger("text-area".into(), self.element_id))
             .debug_selector(move || key_context.to_owned())
             .key_context(self.key_context)
             .track_focus(&self.focus_handle)
+            .role(if single_line {
+                Role::TextInput
+            } else {
+                Role::MultilineTextInput
+            })
+            .aria_label(a11y_label)
+            .when(!self.placeholder.is_empty(), |root| {
+                root.aria_placeholder(self.placeholder.clone())
+            })
             .on_key_down(cx.listener(Self::key_down))
             .cursor(CursorStyle::IBeam)
             .when(!single_line, |root| root.bg(self.colors.background))
@@ -81,6 +97,9 @@ impl Render for TextArea {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_hover(cx.listener(Self::on_hover))
             .child(TextAreaElement { input: cx.entity() });
+        if window.is_a11y_active() {
+            root = root.aria_value(self.buffer.content().to_owned());
+        }
         let gutter = if self.chrome.line_numbers && !self.chrome.right_to_left {
             px(editor_preview::GUTTER_WIDTH)
         } else {

@@ -214,6 +214,7 @@ impl WorkspaceView {
                         )
                         .child(self.render_toggle_switch(
                             SharedString::from(format!("appearance-snippet-toggle-{snippet}")),
+                            snippet.clone(),
                             OnOff::from(enabled),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.set_css_snippet(&snippet, OnOff::from(!enabled), cx);
@@ -340,6 +341,7 @@ impl WorkspaceView {
             )
             .child(self.render_toggle_switch(
                 SharedString::from(format!("appearance-{toggle:?}")),
+                toggle.label(),
                 OnOff::from(enabled),
                 cx.listener(move |this, _event, _window, cx| {
                     this.set_appearance_toggle(toggle, OnOff::from(!enabled), cx);

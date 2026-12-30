@@ -182,8 +182,11 @@ impl WorkspaceView {
         header: impl Into<SharedString>,
     ) -> gpui::Stateful<gpui::Div> {
         let theme = self.theme;
+        let header: SharedString = header.into();
         div()
             .id(id)
+            .role(Role::Menu)
+            .aria_label(header.clone())
             .flex()
             .flex_col()
             .w(px(CONTEXT_MENU_WIDTH))
@@ -210,7 +213,7 @@ impl WorkspaceView {
                     .text_size(px(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(theme.outline)
-                    .child(header.into()),
+                    .child(header),
             )
     }
 
@@ -236,8 +239,14 @@ impl WorkspaceView {
             MenuItemTone::Normal => (theme.foreground, theme.muted, theme.hover),
             MenuItemTone::Danger => (theme.danger, theme.danger, theme.danger.opacity(0.14)),
         };
+        let label: SharedString = label.into();
         div()
             .id(id)
+            .role(Role::MenuItem)
+            .aria_label(label.clone())
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(crate::a11y::focus_ring(theme))
             .h(px(26.0))
             .px(px(8.0))
             .rounded(px(RADIUS_S))
@@ -258,7 +267,7 @@ impl WorkspaceView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(label.into()),
+                    .child(label),
             )
             .into_any_element()
     }
@@ -273,8 +282,15 @@ impl WorkspaceView {
     ) -> AnyElement {
         let theme = self.theme;
         let selected = state.is_on();
+        let label: SharedString = label.into();
         div()
             .id(id)
+            .role(Role::MenuItemCheckBox)
+            .aria_label(label.clone())
+            .aria_selected(selected)
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(crate::a11y::focus_ring(theme))
             .h(px(26.0))
             .px(px(8.0))
             .rounded(px(RADIUS_S))
@@ -313,7 +329,7 @@ impl WorkspaceView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(label.into()),
+                    .child(label),
             )
             .into_any_element()
     }
@@ -336,10 +352,17 @@ impl WorkspaceView {
             } | Overlay::SidebarMenu {
                 submenu: Some(open),
                 ..
-            } if *open == target
+        } if *open == target
         );
+        let label: SharedString = label.into();
         div()
             .id(id)
+            .role(Role::MenuItem)
+            .aria_label(label.clone())
+            .aria_expanded(active)
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(crate::a11y::focus_ring(theme))
             .h(px(26.0))
             .px(px(8.0))
             .rounded(px(RADIUS_S))
@@ -389,7 +412,7 @@ impl WorkspaceView {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(label.into()),
+                    .child(label),
             )
             .child(icon(
                 IconName::ChevronRight,

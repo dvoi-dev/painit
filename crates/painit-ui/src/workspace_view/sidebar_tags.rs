@@ -167,7 +167,9 @@ impl WorkspaceView {
         let rows = self.tag_rows();
         let mut list = div()
             .id("tag-list")
-            .track_focus(&self.tag_list_focus)
+            .when(self.background_controls_focusable(), |list| {
+                list.track_focus(&self.tag_list_focus)
+            })
             .key_context("TagList")
             .track_scroll(&self.tag_scroll)
             .on_action(cx.listener(Self::tag_list_up))

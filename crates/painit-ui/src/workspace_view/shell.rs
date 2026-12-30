@@ -169,6 +169,9 @@ impl WorkspaceView {
             }
         };
         div()
+            .id("find-bar")
+            .role(Role::Toolbar)
+            .aria_label("Find and replace")
             .flex()
             .flex_row()
             .items_center()
@@ -188,15 +191,17 @@ impl WorkspaceView {
                     .w(px(200.0))
                     .child(self.recessed_input_well(self.replace_input.clone())),
             )
-            .child(self.styled_button(
+            .child(self.styled_button_labeled(
                 "find-case",
                 "Aa",
+                "Match case",
                 toggle_tone(self.find_case_sensitive),
                 cx.listener(Self::toggle_find_case_clicked),
             ))
-            .child(self.styled_button(
+            .child(self.styled_button_labeled(
                 "find-regex",
                 ".*",
+                "Use regular expressions",
                 toggle_tone(self.find_regex),
                 cx.listener(Self::toggle_find_regex_clicked),
             ))
@@ -289,7 +294,15 @@ impl WorkspaceView {
             None
         };
         let sep_color = theme.outline.opacity(0.5);
+        let status_label = if self.status.is_empty() {
+            format!("{vault}, {note_count} notes, {view}")
+        } else {
+            self.status.clone()
+        };
         let mut bar = div()
+            .id("status-bar")
+            .role(Role::Status)
+            .aria_label(status_label)
             .flex()
             .flex_row()
             .items_center()

@@ -234,6 +234,7 @@ impl GraphView {
                 TextAreaColors::from_theme(&theme),
             );
             area.set_key_context("GraphSearch");
+            area.set_a11y_label("Search graph");
             area.load_content(config.search.clone().unwrap_or_default(), cx);
             area
         });
@@ -245,6 +246,7 @@ impl GraphView {
                 TextAreaColors::from_theme(&theme),
             );
             area.set_key_context("GraphValue");
+            area.set_a11y_label("Graph property value");
             area
         });
         let subscriptions = vec![

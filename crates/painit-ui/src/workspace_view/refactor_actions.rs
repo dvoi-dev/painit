@@ -256,7 +256,7 @@ impl WorkspaceView {
             }
         };
         let mut card = self
-            .style_modal_card(div().id("refactor-input-card"), 520.0)
+            .dialog_card("refactor-input-card", "Refactor", 520.0)
             .gap(px(10.0))
             .p(px(22.0))
             .child(
@@ -340,7 +340,7 @@ impl WorkspaceView {
 
     fn render_heading_input(&self, path: &str, from: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        self.style_modal_card(div().id("refactor-heading-card"), 520.0)
+        self.dialog_card("refactor-heading-card", "Extract heading", 520.0)
             .gap(px(10.0))
             .p(px(22.0))
             .child(
@@ -413,7 +413,7 @@ impl WorkspaceView {
         };
         let summary = rule.describe(preview.files, preview.changes);
         let rule = rule.clone();
-        self.style_modal_card(div().id("refactor-confirm-card"), 720.0)
+        self.dialog_card("refactor-confirm-card", "Confirm refactor", 720.0)
             .gap(px(12.0))
             .p(px(22.0))
             .child(

@@ -1,5 +1,13 @@
 use super::*;
 
+impl WorkspaceView {
+    /// Whether background chrome controls take part in Tab focus. A modal
+    /// overlay moves focus into the overlay and keeps Tab there.
+    pub(super) fn background_controls_focusable(&self) -> bool {
+        matches!(&self.overlay, Overlay::None | Overlay::Slides)
+    }
+}
+
 /// Collects every declarative text input in a plugin panel tree.
 pub(super) fn collect_text_inputs(
     node: &DeclarativeUiNode,

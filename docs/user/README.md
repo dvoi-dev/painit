@@ -35,6 +35,7 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 | [File recovery](file-recovery.md) | Local history snapshots: settings, opening, previewing, restoring, and deleting |
 | [Git manager](git.md) | The default-on Git core plugin: repository status, committing changes, per-note version history, diffs, and restoring a version |
 | [Keyboard shortcuts](hotkeys.md) | Fixed editing keys, the command catalog, Settings → Hotkeys editing, and `hotkeys.json` overrides |
+| [Accessibility](accessibility.md) | Screen reader support, keyboard focus traversal, and visible focus |
 
 ## Conventions used here
 

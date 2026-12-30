@@ -316,7 +316,7 @@ impl WorkspaceView {
         let theme = self.theme;
         let text = self.debug_info_text();
         let copy = text.clone();
-        self.style_modal_card(div().id("debug-info-card"), 720.0)
+        self.dialog_card("debug-info-card", "Debug info", 720.0)
             .gap(px(12.0))
             .p(px(22.0))
             .child(

@@ -162,7 +162,16 @@ impl WorkspaceWindowView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
+        let background_focusable =
+            self.prompt.is_none() && !self.picker_open && self.menu.is_none();
         let mut bar = div()
+            .id(gpui::SharedString::from(format!(
+                "workspace-window-tab-bar-{}",
+                self.key
+            )))
+            .role(gpui::Role::TabList)
+            .aria_label("Open tabs")
+            .aria_orientation(gpui::Orientation::Horizontal)
             .flex()
             .flex_row()
             .items_center()
@@ -174,7 +183,8 @@ impl WorkspaceWindowView {
             .bg(theme.panel)
             .border_b_1()
             .border_color(theme.divider);
-        for tab in &pane.tabs {
+        let tab_count = pane.tabs.len();
+        for (tab_index, tab) in pane.tabs.iter().enumerate() {
             let active = pane.active == Some(tab.id);
             let tab_id = tab.id;
             let note = tab.note.clone();
@@ -186,6 +196,16 @@ impl WorkspaceWindowView {
                     self.key,
                     tab_id.value()
                 )))
+                .role(gpui::Role::Tab)
+                .aria_label(crate::a11y::tab_label(&tab.title, dirty))
+                .aria_selected(active)
+                .aria_position_in_set(tab_index.saturating_add(1))
+                .aria_size_of_set(tab_count)
+                .when(background_focusable, |pill| {
+                    pill.focusable()
+                        .tab_stop(true)
+                        .focus_visible(crate::a11y::focus_ring(theme))
+                })
                 .relative()
                 .flex()
                 .flex_row()
@@ -243,6 +263,14 @@ impl WorkspaceWindowView {
                         self.key,
                         tab_id.value()
                     )))
+                    .role(gpui::Role::Button)
+                    .aria_label(format!("Close {}", tab.title))
+                    .when(background_focusable, |button| {
+                        button
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(crate::a11y::focus_ring(theme))
+                    })
                     .size(px(16.0))
                     .flex_shrink_0()
                     .flex()
@@ -270,6 +298,14 @@ impl WorkspaceWindowView {
                         "workspace-window-new-tab-{}",
                         self.key
                     )))
+                    .role(gpui::Role::Button)
+                    .aria_label("Open a note")
+                    .when(background_focusable, |button| {
+                        button
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(crate::a11y::focus_ring(theme))
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
@@ -295,6 +331,14 @@ impl WorkspaceWindowView {
                         "workspace-window-close-window-{}",
                         self.key
                     )))
+                    .role(gpui::Role::Button)
+                    .aria_label("Close window")
+                    .when(background_focusable, |button| {
+                        button
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(crate::a11y::focus_ring(theme))
+                    })
                     .px(px(8.0))
                     .py(px(2.0))
                     .rounded(px(RADIUS_S))
@@ -311,6 +355,8 @@ impl WorkspaceWindowView {
 
     pub(super) fn render_empty_pane(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
+        let background_focusable =
+            self.prompt.is_none() && !self.picker_open && self.menu.is_none();
         div()
             .flex()
             .flex_col()
@@ -331,6 +377,14 @@ impl WorkspaceWindowView {
                         "workspace-window-open-picker-{}",
                         self.key
                     )))
+                    .role(gpui::Role::Button)
+                    .aria_label("Open a note")
+                    .when(background_focusable, |button| {
+                        button
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(crate::a11y::focus_ring(theme))
+                    })
                     .px(px(10.0))
                     .py(px(4.0))
                     .rounded(px(RADIUS_S))
@@ -362,6 +416,8 @@ impl WorkspaceWindowView {
                 "workspace-window-editor-{}",
                 self.key
             )))
+            .role(gpui::Role::Region)
+            .aria_label("Editor")
             .flex()
             .flex_col()
             .flex_1()

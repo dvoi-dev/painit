@@ -215,14 +215,16 @@ impl WorkspaceView {
             }
             let colors = single_line_input_colors(theme);
             let initial_value = value.clone();
+            let placeholder = placeholder.unwrap_or_default();
+            let a11y_label = if placeholder.is_empty() {
+                format!("Plugin input {input_id}")
+            } else {
+                placeholder.clone()
+            };
             let entity = cx.new(|cx| {
-                let mut area = TextArea::new(
-                    cx,
-                    InputMode::SingleLine,
-                    placeholder.unwrap_or_default(),
-                    colors,
-                );
+                let mut area = TextArea::new(cx, InputMode::SingleLine, placeholder, colors);
                 area.set_key_context("PluginInput");
+                area.set_a11y_label(a11y_label);
                 area.load_content(value, cx);
                 area
             });

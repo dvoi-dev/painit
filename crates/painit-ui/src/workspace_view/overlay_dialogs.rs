@@ -3,7 +3,8 @@
 use super::{
     AnyElement, ButtonTone, Context, DialogMode, FONT_UI_SMALL, FocusTarget, IconName,
     InteractiveElement, IntoElement, NoteId, Overlay, ParentElement, RADIUS_M, ReplaceAllRequest,
-    SettingText, Styled, UnsavedAction, WorkspaceView, div, icon, px,
+    Role, SettingText, StatefulInteractiveElement, Styled, UnsavedAction, WorkspaceView, div, icon,
+    px,
 };
 
 impl WorkspaceView {
@@ -18,7 +19,7 @@ impl WorkspaceView {
             .note_path(note)
             .map_or_else(|| note.as_str().to_owned(), |path| path.as_str().to_owned());
         let target = note.clone();
-        self.style_modal_card(div().id("confirm-delete-card"), 460.0)
+        self.dialog_card("confirm-delete-card", "Delete note?", 460.0)
             .gap(px(12.0))
             .p(px(22.0))
             .child(
@@ -75,7 +76,11 @@ impl WorkspaceView {
 
     pub(super) fn render_confirm_clear_history(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        self.style_modal_card(div().id("confirm-clear-history-card"), 460.0)
+        self.dialog_card(
+            "confirm-clear-history-card",
+            "Clear all history?",
+            460.0,
+        )
             .gap(px(12.0))
             .p(px(22.0))
             .child(
@@ -128,59 +133,63 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
-        self.style_modal_card(div().id("confirm-discard-recording-card"), 520.0)
-            .gap(px(12.0))
-            .p(px(22.0))
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(theme.foreground)
-                    .child("The recording could not be saved"),
-            )
-            .child(
-                div()
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(theme.muted)
-                    .child(self.audio.error.clone()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .pt(px(12.0))
-                    .border_t_1()
-                    .border_color(theme.divider)
-                    .child(self.styled_button(
-                        "confirm-discard-recording-cancel",
-                        "Cancel",
-                        ButtonTone::Secondary,
-                        cx.listener(|this, _event, _window, cx| {
-                            this.overlay = Overlay::None;
-                            this.pending_focus = Some(this.note_focus_target());
-                            cx.notify();
-                        }),
-                    ))
-                    .child(self.styled_button(
-                        "confirm-discard-recording-yes",
-                        "Discard recording and close",
-                        ButtonTone::Danger,
-                        cx.listener(move |this, _event, window, cx| {
-                            this.discard_recording_and_close(route, window, cx);
-                        }),
-                    ))
-                    .child(self.styled_button(
-                        "confirm-discard-recording-retry",
-                        "Try again",
-                        ButtonTone::Primary,
-                        cx.listener(move |this, _event, window, cx| {
-                            this.retry_close(route, window, cx);
-                        }),
-                    )),
-            )
-            .into_any_element()
+        self.dialog_card(
+            "confirm-discard-recording-card",
+            "The recording could not be saved",
+            520.0,
+        )
+        .gap(px(12.0))
+        .p(px(22.0))
+        .child(
+            div()
+                .text_lg()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(theme.foreground)
+                .child("The recording could not be saved"),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_UI_SMALL))
+                .text_color(theme.muted)
+                .child(self.audio.error.clone()),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap(px(8.0))
+                .pt(px(12.0))
+                .border_t_1()
+                .border_color(theme.divider)
+                .child(self.styled_button(
+                    "confirm-discard-recording-cancel",
+                    "Cancel",
+                    ButtonTone::Secondary,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.pending_focus = Some(this.note_focus_target());
+                        cx.notify();
+                    }),
+                ))
+                .child(self.styled_button(
+                    "confirm-discard-recording-yes",
+                    "Discard recording and close",
+                    ButtonTone::Danger,
+                    cx.listener(move |this, _event, window, cx| {
+                        this.discard_recording_and_close(route, window, cx);
+                    }),
+                ))
+                .child(self.styled_button(
+                    "confirm-discard-recording-retry",
+                    "Try again",
+                    ButtonTone::Primary,
+                    cx.listener(move |this, _event, window, cx| {
+                        this.retry_close(route, window, cx);
+                    }),
+                )),
+        )
+        .into_any_element()
     }
 
     pub(super) fn render_confirm_replace_all(
@@ -206,7 +215,11 @@ impl WorkspaceView {
             rule => rule.describe(request.preview.files, request.preview.changes),
         };
         let request_for_apply = request.clone();
-        self.style_modal_card(div().id("confirm-replace-all-card"), 720.0)
+        self.dialog_card(
+            "confirm-replace-all-card",
+            "Replace in the whole vault?",
+            720.0,
+        )
             .gap(px(12.0))
             .p(px(22.0))
             .child(
@@ -298,68 +311,74 @@ impl WorkspaceView {
         if preview.trim().is_empty() {
             "(no text)".clone_into(&mut preview);
         }
-        self.style_modal_card(div().id("confirm-link-edit-card"), 460.0)
-            .gap(px(12.0))
-            .p(px(22.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(icon(IconName::Pencil, 17.0, theme.accent))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(title),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(theme.muted)
-                    .child(effect),
-            )
-            .child(
-                div()
-                    .p(px(8.0))
-                    .rounded(px(RADIUS_M))
-                    .bg(theme.panel_alt)
-                    .text_size(px(FONT_UI_SMALL))
-                    .text_color(theme.foreground)
-                    .child(preview),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .pt(px(12.0))
-                    .border_t_1()
-                    .border_color(theme.divider)
-                    .child(self.styled_button(
-                        "confirm-link-edit-cancel",
-                        "Cancel",
-                        ButtonTone::Secondary,
-                        cx.listener(|this, _event, _window, cx| {
-                            this.overlay = Overlay::None;
-                            this.pending_focus = Some(this.note_focus_target());
-                            cx.notify();
-                        }),
-                    ))
-                    .child(self.styled_button(
-                        "confirm-link-edit-yes",
-                        action,
-                        tone,
-                        cx.listener(move |this, _event, _window, cx| {
-                            this.apply_link_edit(&edit, cx);
-                        }),
-                    )),
-            )
-            .into_any_element()
+        self.style_modal_card(
+            div()
+                .id("confirm-link-edit-card")
+                .role(Role::Dialog)
+                .aria_label(title),
+            460.0,
+        )
+        .gap(px(12.0))
+        .p(px(22.0))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(8.0))
+                .child(icon(IconName::Pencil, 17.0, theme.accent))
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(title),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(FONT_UI_SMALL))
+                .text_color(theme.muted)
+                .child(effect),
+        )
+        .child(
+            div()
+                .p(px(8.0))
+                .rounded(px(RADIUS_M))
+                .bg(theme.panel_alt)
+                .text_size(px(FONT_UI_SMALL))
+                .text_color(theme.foreground)
+                .child(preview),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap(px(8.0))
+                .pt(px(12.0))
+                .border_t_1()
+                .border_color(theme.divider)
+                .child(self.styled_button(
+                    "confirm-link-edit-cancel",
+                    "Cancel",
+                    ButtonTone::Secondary,
+                    cx.listener(|this, _event, _window, cx| {
+                        this.overlay = Overlay::None;
+                        this.pending_focus = Some(this.note_focus_target());
+                        cx.notify();
+                    }),
+                ))
+                .child(self.styled_button(
+                    "confirm-link-edit-yes",
+                    action,
+                    tone,
+                    cx.listener(move |this, _event, _window, cx| {
+                        this.apply_link_edit(&edit, cx);
+                    }),
+                )),
+        )
+        .into_any_element()
     }
 
     pub(super) fn render_confirm_delete_folder(
@@ -382,7 +401,7 @@ impl WorkspaceView {
             format!("Delete folder '{folder}'? This cannot be undone.")
         };
         let target = folder.to_owned();
-        self.style_modal_card(div().id("confirm-delete-folder-card"), 460.0)
+        self.dialog_card("confirm-delete-folder-card", "Delete folder?", 460.0)
             .gap(px(12.0))
             .p(px(22.0))
             .child(
@@ -462,7 +481,7 @@ impl WorkspaceView {
                 self.unsaved_names()
             ),
         };
-        self.style_modal_card(div().id("confirm-unsaved-card"), 520.0)
+        self.dialog_card("confirm-unsaved-card", "Unsaved changes", 520.0)
             .gap(px(12.0))
             .p(px(22.0))
             .child(
@@ -562,69 +581,75 @@ impl WorkspaceView {
                 "Folder for the exported pages; it must be missing or empty",
             ),
         };
-        self.style_modal_card(div().id("dialog-card"), 480.0)
-            .gap(px(12.0))
-            .p(px(22.0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(FONT_UI_SMALL))
-                            .text_color(theme.muted)
-                            .child(prompt),
-                    ),
-            )
-            .child(self.recessed_input_well(self.dialog_input.clone()))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .justify_end()
-                    .gap(px(8.0))
-                    .pt(px(12.0))
-                    .border_t_1()
-                    .border_color(theme.divider)
-                    .child(self.styled_button(
-                        "dialog-cancel",
-                        "Cancel",
-                        ButtonTone::Secondary,
-                        cx.listener(Self::cancel_dialog_clicked),
-                    ))
-                    .child(self.styled_button(
-                        "dialog-confirm",
-                        match mode {
-                            DialogMode::NewNote | DialogMode::NewNoteIn(_) => "Create",
-                            DialogMode::Move(_) => "Move",
-                            DialogMode::Duplicate(_) => "Duplicate",
-                            DialogMode::EncryptFolder => "Encrypt",
-                            DialogMode::SaveWorkspace | DialogMode::SettingText(_) => "Save",
-                            DialogMode::InstallPlugin(None) => "Install",
-                            DialogMode::InstallPlugin(Some(_)) => "Update",
-                            DialogMode::BackupVault => "Back up",
-                            DialogMode::RestoreBackup(None) => "Next",
-                            DialogMode::RestoreBackup(Some(_)) => "Restore",
-                            DialogMode::ExportVaultHtml => "Export",
-                        },
-                        ButtonTone::Primary,
-                        cx.listener(Self::confirm_dialog_clicked),
-                    )),
-            )
-            .into_any_element()
+        self.style_modal_card(
+            div()
+                .id("dialog-card")
+                .role(Role::Dialog)
+                .aria_label(title.to_owned()),
+            480.0,
+        )
+        .gap(px(12.0))
+        .p(px(22.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(FONT_UI_SMALL))
+                        .text_color(theme.muted)
+                        .child(prompt),
+                ),
+        )
+        .child(self.recessed_input_well(self.dialog_input.clone()))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap(px(8.0))
+                .pt(px(12.0))
+                .border_t_1()
+                .border_color(theme.divider)
+                .child(self.styled_button(
+                    "dialog-cancel",
+                    "Cancel",
+                    ButtonTone::Secondary,
+                    cx.listener(Self::cancel_dialog_clicked),
+                ))
+                .child(self.styled_button(
+                    "dialog-confirm",
+                    match mode {
+                        DialogMode::NewNote | DialogMode::NewNoteIn(_) => "Create",
+                        DialogMode::Move(_) => "Move",
+                        DialogMode::Duplicate(_) => "Duplicate",
+                        DialogMode::EncryptFolder => "Encrypt",
+                        DialogMode::SaveWorkspace | DialogMode::SettingText(_) => "Save",
+                        DialogMode::InstallPlugin(None) => "Install",
+                        DialogMode::InstallPlugin(Some(_)) => "Update",
+                        DialogMode::BackupVault => "Back up",
+                        DialogMode::RestoreBackup(None) => "Next",
+                        DialogMode::RestoreBackup(Some(_)) => "Restore",
+                        DialogMode::ExportVaultHtml => "Export",
+                    },
+                    ButtonTone::Primary,
+                    cx.listener(Self::confirm_dialog_clicked),
+                )),
+        )
+        .into_any_element()
     }
 
     pub(super) fn render_create_link(&self, target: &str, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
-        self.style_modal_card(div().id("create-link-card"), 480.0)
+        self.dialog_card("create-link-card", "Create missing note?", 480.0)
             .gap(px(12.0))
             .p(px(22.0))
             .child(

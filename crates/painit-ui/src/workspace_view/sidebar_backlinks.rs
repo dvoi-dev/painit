@@ -216,7 +216,9 @@ impl WorkspaceView {
         ));
         let content = div()
             .id("backlink-list")
-            .track_focus(&self.backlink_list_focus)
+            .when(self.background_controls_focusable(), |list| {
+                list.track_focus(&self.backlink_list_focus)
+            })
             .key_context("BacklinkList")
             .track_scroll(&self.backlink_scroll)
             .on_action(cx.listener(Self::backlink_list_up))

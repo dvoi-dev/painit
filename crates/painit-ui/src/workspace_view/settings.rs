@@ -1,7 +1,7 @@
 use super::{
     AnyElement, Context, FONT_UI_SMALL, FONT_UI_SMALLER, FluentBuilder, IconName,
-    InteractiveElement, IntoElement, ParentElement, RADIUS_M, RADIUS_S, SettingText, SettingsTab,
-    SharedString, StatefulInteractiveElement, Styled, WorkspaceView, div, icon, px,
+    InteractiveElement, IntoElement, ParentElement, RADIUS_M, RADIUS_S, Role, SettingText,
+    SettingsTab, SharedString, StatefulInteractiveElement, Styled, WorkspaceView, div, icon, px,
 };
 use crate::theme::Theme;
 
@@ -160,6 +160,12 @@ impl WorkspaceView {
                 let tab_icon = settings_tab_icon(tab);
                 let mut item = div()
                     .id(SharedString::from(format!("settings-tab-{}", tab.label())))
+                    .role(Role::Tab)
+                    .aria_label(tab.label())
+                    .aria_selected(active)
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(crate::a11y::focus_ring(theme))
                     .relative()
                     .w_full()
                     .h(px(32.0))
@@ -335,7 +341,7 @@ impl WorkspaceView {
                     .gap(px(14.0))
                     .child(body),
             );
-        self.style_modal_card(div().id("settings-card"), 860.0)
+        self.dialog_card("settings-card", "Settings", 860.0)
             .track_focus(&self.settings_focus)
             .key_context("Settings")
             .on_key_down(

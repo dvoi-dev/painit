@@ -32,10 +32,10 @@ use crate::theme::{
     RADIUS_S, TAB_HEIGHT, TAB_MAX_WIDTH, TAB_MIN_WIDTH, Theme,
 };
 use crate::workspace_view::{
-    ActualSize, CloseOverlay, CloseTab, CloseWorkspaceWindow, EditorOptions, NextTab, PaletteDown,
-    PaletteUp, PreviousTab, QuickSwitch, SaveNote, SplitDown, SplitRight, ToggleAlwaysOnTop,
-    TogglePreview, WindowFlag, WorkspaceView, ZoomIn, ZoomOut, clamp_context_menu_position,
-    single_line_input_colors,
+    ActualSize, CloseOverlay, CloseTab, CloseWorkspaceWindow, EditorOptions, FocusNext,
+    FocusPrevious, NextTab, PaletteDown, PaletteUp, PreviousTab, QuickSwitch, SaveNote, SplitDown,
+    SplitRight, ToggleAlwaysOnTop, TogglePreview, WindowFlag, WorkspaceView, ZoomIn, ZoomOut,
+    clamp_context_menu_position, single_line_input_colors,
 };
 
 mod render;
@@ -548,6 +548,7 @@ impl WorkspaceWindowView {
         let editor = cx.new(move |cx| {
             let mut area = TextArea::new(cx, InputMode::MultiLine, "", colors);
             area.set_key_context("WindowEditor");
+            area.set_a11y_label("Note editor");
             area.set_theme(theme, cx);
             editor_options.apply(&mut area, cx);
             area.set_font_metrics(px(base), px(base * LINE_HEIGHT_NORMAL), cx);
@@ -565,6 +566,7 @@ impl WorkspaceWindowView {
         let picker_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Search notes…", input_colors);
             area.set_key_context("WindowPicker");
+            area.set_a11y_label("Search notes");
             area
         });
         let picker_subscription = cx.subscribe(
@@ -1745,6 +1747,8 @@ impl gpui::Render for WorkspaceWindowView {
                 "workspace-window-root-{}",
                 self.key
             )))
+            .role(gpui::Role::Application)
+            .aria_label("painit")
             .key_context("WorkspaceWindow")
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))
@@ -1758,6 +1762,10 @@ impl gpui::Render for WorkspaceWindowView {
             .on_action(cx.listener(Self::split_right_action))
             .on_action(cx.listener(Self::split_down_action))
             .on_action(cx.listener(Self::close_overlay_action))
+            .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| {
+                window.focus_prev(cx);
+            }))
             .on_action(cx.listener(Self::palette_up_action))
             .on_action(cx.listener(Self::palette_down_action))
             .on_action(cx.listener(Self::zoom_in_action))

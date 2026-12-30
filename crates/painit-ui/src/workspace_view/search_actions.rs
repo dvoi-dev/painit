@@ -382,7 +382,7 @@ impl WorkspaceView {
             preview.clone()
         };
         self
-            .style_modal_card(div().id("copy-results-card"), 560.0)
+            .dialog_card("copy-results-card", "Copy search results", 560.0)
             .p(px(16.0))
             .gap(px(12.0))
             .child(
@@ -448,6 +448,7 @@ impl WorkspaceView {
                     )
                     .child(self.render_toggle_switch(
                         "copy-results-show-path",
+                        "Show path",
                         OnOff::from(self.search_copy_show_path),
                         cx.listener(|this, _event, _window, cx| {
                             this.search_copy_show_path = !this.search_copy_show_path;

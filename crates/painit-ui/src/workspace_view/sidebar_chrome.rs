@@ -1,7 +1,7 @@
 use super::{
     AnyElement, App, ClickEvent, Context, DialogMode, FONT_UI_SMALL, FluentBuilder, HEADER_HEIGHT,
     IconName, InteractiveElement, IntoElement, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, ParentElement,
-    RADIUS_S, SUBHEADER_HEIGHT, SidebarEdge, SidebarTab, StatefulInteractiveElement, Styled,
+    RADIUS_S, Role, SUBHEADER_HEIGHT, SidebarEdge, SidebarTab, StatefulInteractiveElement, Styled,
     TabState, Window, WorkspaceView, div, icon, px,
 };
 
@@ -12,6 +12,9 @@ impl WorkspaceView {
             .sidebar_resize
             .is_some_and(|drag| drag.edge == SidebarEdge::Left);
         let mut sidebar = div()
+            .id("left-sidebar")
+            .role(Role::Region)
+            .aria_label("Left sidebar")
             .relative()
             .flex()
             .flex_col()
@@ -49,6 +52,9 @@ impl WorkspaceView {
     pub(super) fn render_left_sidebar_header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         div()
+            .id("left-sidebar-tabs")
+            .role(Role::TabList)
+            .aria_label("Sidebar tabs")
             .flex()
             .flex_row()
             .items_center()
@@ -116,6 +122,14 @@ impl WorkspaceView {
             .child(
                 div()
                     .id("sidebar-collapse")
+                    .role(Role::Button)
+                    .aria_label("Collapse left sidebar")
+                    .when(self.background_controls_focusable(), |button| {
+                        button
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(crate::a11y::focus_ring(theme))
+                    })
                     .size(px(26.0))
                     .flex()
                     .items_center()
@@ -136,6 +150,9 @@ impl WorkspaceView {
     pub(super) fn render_explorer_strip(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme;
         div()
+            .id("explorer-strip")
+            .role(Role::Toolbar)
+            .aria_label("Explorer actions")
             .flex()
             .flex_row()
             .items_center()
@@ -202,8 +219,17 @@ impl WorkspaceView {
     ) -> AnyElement {
         let theme = self.theme;
         let active = state == TabState::Active;
+        let label = crate::a11y::explorer_label(id);
         let mut button = div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .when(self.background_controls_focusable(), |button| {
+                button
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(crate::a11y::focus_ring(theme))
+            })
             .size(px(26.0))
             .flex()
             .items_center()
@@ -217,6 +243,13 @@ impl WorkspaceView {
                 15.0,
                 if active { theme.primary } else { theme.muted },
             ));
+        if id == "explorer-auto-reveal" {
+            button = button.aria_toggled(if active {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            });
+        }
         if active {
             button = button
                 .bg(theme.secondary_container)
@@ -250,6 +283,14 @@ impl WorkspaceView {
             .child(
                 div()
                     .id("vault-switcher")
+                    .role(Role::Button)
+                    .aria_label(format!("Switch vault: {vault}"))
+                    .when(self.background_controls_focusable(), |button| {
+                        button
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(crate::a11y::focus_ring(theme))
+                    })
                     .flex_1()
                     .min_w(px(0.0))
                     .flex()
@@ -294,6 +335,14 @@ impl WorkspaceView {
             .child(
                 div()
                     .id("sidebar-settings")
+                    .role(Role::Button)
+                    .aria_label("Open settings")
+                    .when(self.background_controls_focusable(), |button| {
+                        button
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(crate::a11y::focus_ring(theme))
+                    })
                     .size(px(26.0))
                     .flex_shrink_0()
                     .flex()

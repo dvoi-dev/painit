@@ -124,6 +124,9 @@ impl WorkspaceView {
                 }))
         };
         let mut tabs = div()
+            .id("right-sidebar-tabs")
+            .role(Role::TabList)
+            .aria_label("Right sidebar tabs")
             .flex()
             .flex_row()
             .items_center()
@@ -247,6 +250,9 @@ impl WorkspaceView {
             None
         };
         div()
+            .id("right-sidebar-shell")
+            .role(Role::Region)
+            .aria_label("Right sidebar")
             .relative()
             .flex()
             .flex_col()
@@ -344,6 +350,18 @@ impl WorkspaceView {
         let theme = self.theme;
         div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_toggled(if on {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .when(self.background_controls_focusable(), |chip| {
+                chip.focusable()
+                    .tab_stop(true)
+                    .focus_visible(crate::a11y::focus_ring(theme))
+            })
             .px(px(5.0))
             .py(px(2.0))
             .rounded(px(RADIUS_S))

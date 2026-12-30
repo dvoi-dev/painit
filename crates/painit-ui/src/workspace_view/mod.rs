@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use futures::channel::mpsc;
 use gpui::{
     AnyElement, App, ClickEvent, Context, ElementId, Entity, FocusHandle, Focusable,
-    HighlightStyle, IntoElement, ParentElement, SharedString, Styled, StyledText, Subscription,
-    Task, Window, actions, div, prelude::*, px, uniform_list,
+    HighlightStyle, IntoElement, ParentElement, Role, SharedString, Styled, StyledText,
+    Subscription, Task, Window, actions, div, prelude::*, px, uniform_list,
 };
 use painit_core::composer::Placement;
 use painit_core::git::{
@@ -136,6 +136,8 @@ mod window_tabs;
 
 pub(crate) use hotkeys::core_command_action_for;
 
+#[cfg(test)]
+mod a11y_tests;
 #[cfg(test)]
 mod backup_tests;
 #[cfg(test)]
@@ -268,6 +270,10 @@ actions!(
         FileTreeUp,
         FileTreeDown,
         FileTreeOpen,
+        FocusNext,
+        FocusPrevious,
+        FocusNextRegion,
+        FocusPreviousRegion,
         SidebarListUp,
         SidebarListDown,
         SidebarListOpen,
@@ -1114,6 +1120,7 @@ impl WorkspaceView {
             let mut area =
                 TextArea::new(cx, InputMode::MultiLine, "Start writing Markdown…", colors);
             area.set_key_context("Editor");
+            area.set_a11y_label("Note editor");
             let native_backend = Arc::clone(&clipboard_backend);
             area.set_clipboard_reader(Arc::new(move || native_backend.read_native_clipboard()));
             area
@@ -1121,6 +1128,7 @@ impl WorkspaceView {
         let page_preview_editor = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::MultiLine, "", colors);
             area.set_key_context("Editor");
+            area.set_a11y_label("Note editor");
             area
         });
         let weak = cx.weak_entity();
@@ -1136,39 +1144,46 @@ impl WorkspaceView {
         let welcome_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "/path/to/vault", input_colors);
             area.set_key_context("DialogInput");
+            area.set_a11y_label("Vault directory");
             area
         });
         let search_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Search notes…", input_colors);
             area.set_key_context("SearchInput");
+            area.set_a11y_label("Search notes");
             area
         });
         let backlink_filter_input = cx.new(|cx| {
             let mut area =
                 TextArea::new(cx, InputMode::SingleLine, "Filter backlinks…", input_colors);
             area.set_key_context("SearchInput");
+            area.set_a11y_label("Filter backlinks");
             area
         });
         let outline_filter_input = cx.new(|cx| {
             let mut area =
                 TextArea::new(cx, InputMode::SingleLine, "Filter outline…", input_colors);
             area.set_key_context("SearchInput");
+            area.set_a11y_label("Filter outline");
             area
         });
         let tag_search_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Filter tags…", input_colors);
             area.set_key_context("SearchInput");
+            area.set_a11y_label("Filter tags");
             area
         });
         let property_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Value", input_colors);
             area.set_key_context("DialogInput");
+            area.set_a11y_label("Property value");
             area
         });
         let vault_replace_input = cx.new(|cx| {
             let mut area =
                 TextArea::new(cx, InputMode::SingleLine, "Replace in vault…", input_colors);
             area.set_key_context("SearchInput");
+            area.set_a11y_label("Replace in vault");
             area
         });
         let palette_input = cx.new(|cx| {
@@ -1179,36 +1194,43 @@ impl WorkspaceView {
                 input_colors,
             );
             area.set_key_context("PaletteInput");
+            area.set_a11y_label("Command palette search");
             area
         });
         let dialog_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Name", input_colors);
             area.set_key_context("DialogInput");
+            area.set_a11y_label("Name");
             area
         });
         let dialog_second_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "New name", input_colors);
             area.set_key_context("DialogInput");
+            area.set_a11y_label("New name");
             area
         });
         let git_message_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Commit message", input_colors);
             area.set_key_context("DialogInput");
+            area.set_a11y_label("Commit message");
             area
         });
         let inline_rename_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "", input_colors);
             area.set_key_context("InlineRename");
+            area.set_a11y_label("New name");
             area
         });
         let find_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Find", input_colors);
             area.set_key_context("FindInput");
+            area.set_a11y_label("Find");
             area
         });
         let replace_input = cx.new(|cx| {
             let mut area = TextArea::new(cx, InputMode::SingleLine, "Replace", input_colors);
             area.set_key_context("FindInput");
+            area.set_a11y_label("Replace");
             area
         });
 
@@ -1454,11 +1476,11 @@ impl WorkspaceView {
             tab_switcher_focus: cx.focus_handle(),
             settings_window: None,
             conflict_focus: cx.focus_handle(),
-            file_tree_focus: cx.focus_handle(),
-            tag_list_focus: cx.focus_handle(),
+            file_tree_focus: cx.focus_handle().tab_stop(true),
+            tag_list_focus: cx.focus_handle().tab_stop(true),
             tag_selection: None,
             tag_scroll: gpui::ScrollHandle::new(),
-            backlink_list_focus: cx.focus_handle(),
+            backlink_list_focus: cx.focus_handle().tab_stop(true),
             backlink_selection: None,
             backlink_scroll: gpui::ScrollHandle::new(),
             workspace_focus: cx.focus_handle(),
@@ -1600,6 +1622,8 @@ impl Render for WorkspaceView {
         let theme = self.theme;
         let mut root = div()
             .id("painit-root")
+            .role(Role::Application)
+            .aria_label("painit")
             .track_focus(&self.workspace_focus)
             .key_context("Workspace")
             .flex()
@@ -1687,6 +1711,12 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(Self::file_tree_up))
             .on_action(cx.listener(Self::file_tree_down))
             .on_action(cx.listener(Self::file_tree_open))
+            .on_action(cx.listener(|_, _: &FocusNext, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &FocusPrevious, window, cx| {
+                window.focus_prev(cx);
+            }))
+            .on_action(cx.listener(Self::focus_next_region_action))
+            .on_action(cx.listener(Self::focus_previous_region_action))
             .on_drop(cx.listener(Self::on_external_paths_drop))
             .on_mouse_down(
                 gpui::MouseButton::Left,

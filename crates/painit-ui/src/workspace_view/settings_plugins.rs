@@ -89,6 +89,7 @@ impl WorkspaceView {
             )
             .child(self.render_toggle_switch(
                 "backlink-plugin-in-document-toggle",
+                "Show backlinks in document",
                 OnOff::from(enabled),
                 cx.listener(move |this, _event, _window, cx| {
                     this.set_backlinks_in_document(OnOff::from(!enabled), cx);
@@ -182,7 +183,7 @@ impl WorkspaceView {
                                     .text_size(px(FONT_UI_SMALL))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(theme.foreground)
-                                    .child(name),
+                                    .child(name.clone()),
                             )
                             .child(
                                 div()
@@ -194,6 +195,7 @@ impl WorkspaceView {
                     )
                     .child(self.render_toggle_switch(
                         toggle_id,
+                        name,
                         OnOff::from(is_pinned),
                         cx.listener(move |this, _event, _window, cx| {
                             this.toggle_pinned_command(&toggle_command, cx);
@@ -269,6 +271,7 @@ impl WorkspaceView {
                     )
                     .child(self.render_toggle_switch(
                         SharedString::from(format!("quick-switcher-{}-toggle", toggle.key())),
+                        toggle.label(),
                         OnOff::from(state),
                         cx.listener(move |this, _event, _window, cx| {
                             this.set_switcher_toggle(toggle, OnOff::from(!state), cx);
@@ -341,6 +344,7 @@ impl WorkspaceView {
                     )
                     .child(self.render_toggle_switch(
                         SharedString::from(format!("canvas-{}-toggle", toggle.key())),
+                        toggle.label(),
                         OnOff::from(state),
                         cx.listener(move |this, _event, _window, cx| {
                             this.set_canvas_toggle(toggle, OnOff::from(!state), cx);
@@ -436,6 +440,7 @@ impl WorkspaceView {
                     )
                     .child(self.render_toggle_switch(
                         SharedString::from(format!("core-plugin-toggle-{id}")),
+                        plugin.name,
                         OnOff::from(enabled),
                         cx.listener(move |this, _event, _window, cx| {
                             this.set_core_plugin(id, OnOff::from(!enabled), cx);
@@ -503,6 +508,7 @@ impl WorkspaceView {
                         )
                         .child(self.render_toggle_switch(
                             "core-plugin-backlink-in-document-toggle",
+                            "Show backlinks in document",
                             OnOff::from(backlink_in_document),
                             cx.listener(move |this, _event, _window, cx| {
                                 this.set_backlinks_in_document(

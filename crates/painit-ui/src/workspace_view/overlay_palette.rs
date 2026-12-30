@@ -44,6 +44,8 @@ impl WorkspaceView {
         };
         let mut list = div()
             .id("palette-list")
+            .role(Role::ListBox)
+            .aria_label(heading_title)
             .flex()
             .flex_col()
             .max_h(px(360.0))
@@ -75,6 +77,11 @@ impl WorkspaceView {
                 && !entry.detail.contains(" · ");
             let mut row = div()
                 .id(SharedString::from(format!("palette-entry-{index}")))
+                .role(Role::ListBoxOption)
+                .aria_label(entry.title.clone())
+                .aria_selected(active)
+                .aria_position_in_set(index.saturating_add(1))
+                .aria_size_of_set(entries.len())
                 .relative()
                 .flex()
                 .flex_row()
@@ -197,7 +204,7 @@ impl WorkspaceView {
             1 => "1 result".to_owned(),
             n => format!("{n} results"),
         };
-        self.style_modal_card(div().id("palette-card"), 640.0)
+        self.dialog_card("palette-card", heading_title, 640.0)
             .child(
                 div()
                     .flex()

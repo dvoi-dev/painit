@@ -294,7 +294,7 @@ impl WorkspaceView {
                 "Recreate local version (Ctrl+2)",
             ),
         };
-        self.style_modal_card(div().id("conflict-card"), 560.0)
+        self.dialog_card("conflict-card", "Resolve external edit", 560.0)
             .track_focus(&self.conflict_focus)
             .key_context("Conflict")
             .gap(px(12.0))
@@ -518,7 +518,7 @@ impl WorkspaceView {
         } else {
             preview = preview.child(self.recovery_preview.clone());
         }
-        self.style_modal_card(div().id("recovery-card"), 860.0)
+        self.dialog_card("recovery-card", "File recovery", 860.0)
             .gap(px(10.0))
             .h(px(560.0))
             .p(px(18.0))
@@ -727,7 +727,7 @@ impl WorkspaceView {
                     ),
             );
         }
-        self.style_modal_card(div().id("workspaces-card"), 560.0)
+        self.dialog_card("workspaces-card", "Workspace layouts", 560.0)
             .gap(px(12.0))
             .p(px(20.0))
             .child(
@@ -991,7 +991,7 @@ impl WorkspaceView {
             .max_h(px(420.0))
             .overflow_y_scroll()
             .children(rows);
-        self.style_modal_card(div().id("theme-browser-card"), 560.0)
+        self.dialog_card("theme-browser-card", "Theme browser", 560.0)
             .gap(px(12.0))
             .p(px(20.0))
             .child(

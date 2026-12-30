@@ -25,8 +25,8 @@ use gpui::{
     App, BorderStyle, Bounds, Context, Corners, CursorStyle, Element, ElementId,
     ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
     GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton, PaintQuad,
-    Pixels, Point, SharedString, Style, TextRun, TransformationMatrix, UTF16Selection, Window,
-    actions, div, fill, point, prelude::*, px, quad, relative, size,
+    Pixels, Point, Role, SharedString, Style, TextRun, TransformationMatrix, UTF16Selection,
+    Window, actions, div, fill, point, prelude::*, px, quad, relative, size,
 };
 use painit_core::CursorPosition;
 use painit_core::spellcheck::{Misspelling, SpellChecker};
@@ -521,6 +521,11 @@ pub use painit_core::text::TextHistory as TextAreaHistory;
 /// Editable text state rendered by a custom GPUI element.
 pub struct TextArea {
     focus_handle: FocusHandle,
+    /// Stable element id distinguishing this input from siblings that share a
+    /// key context (the find and replace fields, for example).
+    element_id: u64,
+    /// Accessible name announced by screen readers.
+    a11y_label: Option<SharedString>,
     buffer: TextBuffer,
     placeholder: SharedString,
     key_context: &'static str,
@@ -587,6 +592,13 @@ pub struct TextArea {
     spellcheck_revision: u64,
 }
 
+/// Source of stable, process-unique element ids for text areas.
+static NEXT_TEXT_AREA_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_element_id() -> u64 {
+    NEXT_TEXT_AREA_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 impl std::fmt::Debug for TextArea {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -615,7 +627,11 @@ impl TextArea {
         };
         let multiline = mode == InputMode::MultiLine;
         Self {
-            focus_handle: cx.focus_handle(),
+            // Single-line inputs are tab stops; the multiline editor keeps Tab
+            // for indentation and is reached with F6 or a click.
+            focus_handle: cx.focus_handle().tab_stop(!multiline),
+            element_id: next_element_id(),
+            a11y_label: None,
             buffer: TextBuffer::new(mode),
             placeholder: placeholder.into(),
             key_context: "TextArea",
@@ -1340,6 +1356,11 @@ impl TextArea {
     /// Overrides the key context used for action dispatch.
     pub fn set_key_context(&mut self, key_context: &'static str) {
         self.key_context = key_context;
+    }
+
+    /// Sets the accessible name screen readers announce for this input.
+    pub fn set_a11y_label(&mut self, label: impl Into<SharedString>) {
+        self.a11y_label = Some(label.into());
     }
 
     /// Whether an input method is composing text that is not yet committed.

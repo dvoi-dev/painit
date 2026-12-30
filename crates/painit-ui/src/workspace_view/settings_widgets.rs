@@ -3,7 +3,7 @@
 use super::{
     AnyElement, App, AppChoice, AppToggle, ClickEvent, Context, DialogMode, ElementId,
     FONT_UI_SMALL, FONT_UI_SMALLER, FluentBuilder, IconName, InteractiveElement, IntoElement,
-    OnOff, Overlay, ParentElement, RADIUS_M, RADIUS_S, SettingText, SharedString,
+    OnOff, Overlay, ParentElement, RADIUS_M, RADIUS_S, Role, SettingText, SharedString,
     StatefulInteractiveElement, Styled, Window, WorkspaceView, div, icon, px,
 };
 use gpui::Hsla;
@@ -269,8 +269,14 @@ impl WorkspaceView {
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let theme = self.theme;
+        let label: SharedString = label.into();
         let base = div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label.clone())
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(crate::a11y::focus_ring(theme))
             .flex_shrink_0()
             .px(px(9.0))
             .py(px(4.0))
@@ -279,7 +285,7 @@ impl WorkspaceView {
             .font_weight(gpui::FontWeight::MEDIUM)
             .cursor_pointer()
             .on_click(handler)
-            .child(label.into());
+            .child(label);
         match tone {
             ControlTone::Secondary => base
                 .bg(theme.surface_high)
@@ -576,6 +582,7 @@ impl WorkspaceView {
             )
             .child(self.render_toggle_switch(
                 SharedString::from(format!("setting-{toggle:?}")),
+                toggle.label(),
                 OnOff::from(enabled),
                 cx.listener(move |this, _event, _window, cx| {
                     this.set_app_toggle(toggle, cx);
@@ -617,6 +624,12 @@ impl WorkspaceView {
                     .id(SharedString::from(format!(
                         "setting-choice-{choice:?}-{value}"
                     )))
+                    .role(Role::RadioButton)
+                    .aria_label(*label)
+                    .aria_selected(active)
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(crate::a11y::focus_ring(theme))
                     .px(px(10.0))
                     .py(px(4.0))
                     .rounded(px(RADIUS_S))

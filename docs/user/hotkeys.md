@@ -46,6 +46,16 @@ and `Escape` closes it.
 With Vim mode on, normal-mode keys are handled by the Vim state machine; see
 [Editing notes](editing.md).
 
+## Keyboard focus
+
+These keys move focus and activate controls; see [Accessibility](accessibility.md).
+
+| Key | Action |
+| --- | --- |
+| `Tab`, `Shift+Tab` | Outside the editor, move focus to the next or previous control |
+| `F6`, `Shift+F6` | Move focus to the next or previous workspace region, including the editor |
+| `Enter`, `Space` | Activate the focused button, tab, menu item, or toggle |
+
 ## Workspace
 
 These are the default bindings of catalog commands, so you can change them in

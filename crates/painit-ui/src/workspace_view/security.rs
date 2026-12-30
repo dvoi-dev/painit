@@ -471,7 +471,7 @@ impl WorkspaceView {
                     .child("No diagnostics were loaded."),
             );
         }
-        self.style_modal_card(div().id("diagnostics-card"), 820.0)
+        self.dialog_card("diagnostics-card", "Vault diagnostics", 820.0)
             .gap(px(10.0))
             .max_h(px(600.0))
             .p(px(16.0))
@@ -605,7 +605,7 @@ impl WorkspaceView {
             }
             body = body.child(list);
         }
-        self.style_modal_card(div().id("encrypted-card"), 680.0)
+        self.dialog_card("encrypted-card", "Encrypted files", 680.0)
             .gap(px(10.0))
             .max_h(px(580.0))
             .p(px(16.0))

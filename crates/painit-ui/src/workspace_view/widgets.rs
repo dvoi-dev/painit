@@ -1,8 +1,8 @@
 //! Buttons, inputs and cards used all over the workspace view.
 
 use super::{
-    AnyElement, App, ButtonTone, ClickEvent, ElementId, FONT_UI_SMALL, IconName,
-    InteractiveElement, IntoElement, OnOff, ParentElement, RADIUS_L, RADIUS_S, SharedString,
+    AnyElement, App, ButtonTone, ClickEvent, ElementId, FONT_UI_SMALL, FluentBuilder, IconName,
+    InteractiveElement, IntoElement, OnOff, ParentElement, RADIUS_L, RADIUS_S, Role, SharedString,
     StatefulInteractiveElement, Styled, TabState, Window, WorkspaceView, div, icon, px,
 };
 
@@ -31,9 +31,29 @@ impl WorkspaceView {
         tone: ButtonTone,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
+        let label = label.into();
+        self.styled_button_labeled(id, label.clone(), label, tone, handler)
+    }
+
+    /// Like [`Self::styled_button`], with a separate accessible name for a
+    /// button whose visible text is a symbol.
+    pub(super) fn styled_button_labeled(
+        &self,
+        id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
+        a11y_label: impl Into<SharedString>,
+        tone: ButtonTone,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> AnyElement {
         let theme = self.theme;
+        let label: SharedString = label.into();
         let button = div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(a11y_label)
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(crate::a11y::focus_ring(theme))
             .flex_shrink_0()
             .whitespace_nowrap()
             .flex()
@@ -46,7 +66,7 @@ impl WorkspaceView {
             .text_size(px(FONT_UI_SMALL))
             .cursor_pointer()
             .on_click(handler)
-            .child(label.into());
+            .child(label);
         match tone {
             ButtonTone::Ghost => button
                 .text_color(theme.muted)
@@ -115,9 +135,20 @@ impl WorkspaceView {
             .shadow_lg()
     }
 
+    /// A modal card exposed as an accessible dialog with a stable name.
+    pub(super) fn dialog_card(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        width: f32,
+    ) -> gpui::Stateful<gpui::Div> {
+        self.style_modal_card(div().id(id).role(Role::Dialog).aria_label(label), width)
+    }
+
     pub(super) fn render_toggle_switch(
         &self,
         id: impl Into<ElementId>,
+        label: impl Into<SharedString>,
         state: OnOff,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
@@ -125,6 +156,16 @@ impl WorkspaceView {
         let enabled = state.is_on();
         let mut pill = div()
             .id(id)
+            .role(Role::Switch)
+            .aria_label(label)
+            .aria_toggled(if enabled {
+                gpui::Toggled::True
+            } else {
+                gpui::Toggled::False
+            })
+            .focusable()
+            .tab_stop(true)
+            .focus_visible(crate::a11y::focus_ring(theme))
             .flex_shrink_0()
             .flex()
             .flex_row()
@@ -173,8 +214,18 @@ impl WorkspaceView {
         let theme = self.theme;
         let active = state == TabState::Active;
         let color = if active { theme.primary } else { theme.outline };
+        let label = crate::a11y::rail_label(id);
         let mut button = div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_selected(active)
+            .when(self.background_controls_focusable(), |button| {
+                button
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(crate::a11y::focus_ring(theme))
+            })
             .relative()
             .w_full()
             .h(px(34.0))
@@ -215,8 +266,18 @@ impl WorkspaceView {
         let theme = self.theme;
         let active = state == TabState::Active;
         let color = if active { theme.primary } else { theme.muted };
+        let label = crate::a11y::sidebar_tab_label(id);
         let mut button = div()
             .id(id)
+            .role(Role::Tab)
+            .aria_label(label)
+            .aria_selected(active)
+            .when(self.background_controls_focusable(), |button| {
+                button
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(crate::a11y::focus_ring(theme))
+            })
             .flex()
             .items_center()
             .justify_center()

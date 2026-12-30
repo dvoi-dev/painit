@@ -9,7 +9,7 @@ impl WorkspaceView {
             .session
             .vault()
             .map_or_else(String::new, |vault| vault.name().to_owned());
-        self.style_modal_card(div().id("welcome-card"), 560.0)
+        self.dialog_card("welcome-card", "Welcome to painit", 560.0)
             .gap(px(14.0))
             .p(px(28.0))
             .child(
@@ -141,6 +141,11 @@ impl WorkspaceView {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("welcome-recent-{index}")))
+                    .role(Role::Button)
+                    .aria_label(format!("Open vault {name}"))
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(crate::a11y::focus_ring(theme))
                     .w_full()
                     .min_w(px(0.0))
                     .flex()

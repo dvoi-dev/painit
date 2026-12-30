@@ -30,6 +30,7 @@
 //! `painit-app`, keeping the GPUI layer focused on presentation and direct
 //! domain state.
 
+pub(crate) mod a11y;
 pub mod agent;
 pub mod audio_view;
 pub mod backend;
@@ -292,8 +293,9 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
     };
     use workspace_view::{
         ActualSize, CloseOverlay, ConflictKeepLocal, ConflictReload, ConflictSaveCopy,
-        FileTreeDown, FileTreeOpen, FileTreeUp, PaletteCreate, PaletteDown, PaletteUp, QuickSwitch,
-        SettingsDown, SettingsUp, SidebarListDown, SidebarListOpen, SidebarListUp, SuggestAccept,
+        FileTreeDown, FileTreeOpen, FileTreeUp, FocusNext, FocusNextRegion, FocusPrevious,
+        FocusPreviousRegion, PaletteCreate, PaletteDown, PaletteUp, QuickSwitch, SettingsDown,
+        SettingsUp, SidebarListDown, SidebarListOpen, SidebarListUp, SuggestAccept,
         SuggestAcceptInside, SuggestDown, SuggestTyped, SuggestUp, TabSwitcherConfirm,
         TabSwitcherDown, TabSwitcherUp, ToggleSelectedPlugin, ZoomIn, ZoomOut,
     };
@@ -403,6 +405,20 @@ fn builtin_key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("up", FileTreeUp, Some("FileTree")),
         KeyBinding::new("down", FileTreeDown, Some("FileTree")),
         KeyBinding::new("enter", FileTreeOpen, Some("FileTree")),
+        // Keyboard focus traversal. The editor keeps Tab for indentation;
+        // everywhere else Tab moves to the next control and Shift-Tab back.
+        KeyBinding::new("tab", FocusNext, Some("Workspace && !Editor")),
+        KeyBinding::new("shift-tab", FocusPrevious, Some("Workspace && !Editor")),
+        KeyBinding::new("tab", FocusNext, Some("WorkspaceWindow && !WindowEditor")),
+        KeyBinding::new(
+            "shift-tab",
+            FocusPrevious,
+            Some("WorkspaceWindow && !WindowEditor"),
+        ),
+        // F6 cycles the primary workspace regions from anywhere, including the
+        // editor, so keyboard users can leave the editor without a mouse.
+        KeyBinding::new("f6", FocusNextRegion, Some("Workspace")),
+        KeyBinding::new("shift-f6", FocusPreviousRegion, Some("Workspace")),
         // Tags panel and backlinks pane navigation.
         KeyBinding::new("up", SidebarListUp, Some("TagList")),
         KeyBinding::new("down", SidebarListDown, Some("TagList")),

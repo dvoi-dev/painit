@@ -236,7 +236,7 @@ impl WorkspaceView {
             1 => "1 open tab".to_owned(),
             n => format!("{n} open tabs"),
         };
-        self.style_modal_card(div().id("tab-switcher-card"), 560.0)
+        self.dialog_card("tab-switcher-card", "Tab switcher", 560.0)
             .track_focus(&self.tab_switcher_focus)
             .key_context("TabSwitcher")
             .child(

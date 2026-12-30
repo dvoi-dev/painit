@@ -431,7 +431,7 @@ impl WorkspaceView {
             ComposerPickKind::Merge => "Merge",
             ComposerPickKind::Extract { .. } => "Extract",
         };
-        self.style_modal_card(div().id("composer-pick-card"), 540.0)
+        self.dialog_card("composer-pick-card", "Composer", 540.0)
             .gap(px(10.0))
             .p(px(20.0))
             .child(
@@ -517,7 +517,7 @@ impl WorkspaceView {
         );
         let confirmation = composer::confirmation(&source_path, target.as_str());
         let dont_ask = self.composer_dont_ask_again;
-        self.style_modal_card(div().id("composer-confirm-card"), 480.0)
+        self.dialog_card("composer-confirm-card", "Merge notes?", 480.0)
             .gap(px(10.0))
             .p(px(20.0))
             .child(

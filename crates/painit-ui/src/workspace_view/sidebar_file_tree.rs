@@ -22,35 +22,50 @@ impl WorkspaceView {
         let Some(row) = self.sidebar_cache.file_tree.rows.get(index) else {
             return div().into_any_element();
         };
+        let total = self.sidebar_cache.file_tree.rows.len();
         match row {
             FileTreeRow::Directory {
                 path,
                 name,
                 depth,
                 collapsed,
-            } => self.render_directory_row(path, name, *depth, OnOff::from(*collapsed), cx),
+            } => self.render_directory_row(
+                path,
+                name,
+                *depth,
+                OnOff::from(*collapsed),
+                index,
+                total,
+                cx,
+            ),
             FileTreeRow::Note {
                 path,
                 note,
                 title,
                 depth,
-            } => self.render_note_row(path, note, title, *depth, cx),
+            } => self.render_note_row(path, note, title, *depth, index, total, cx),
             FileTreeRow::External {
                 path,
                 note,
                 title,
                 kind,
                 depth,
-            } => self.render_external_row(path, note, title, *kind, *depth, cx),
+            } => self.render_external_row(path, note, title, *kind, *depth, index, total, cx),
         }
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "row renderers take the row content, nesting, position and context together"
+    )]
     pub(super) fn render_directory_row(
         &self,
         path: &str,
         name: &str,
         depth: usize,
         collapsed_state: OnOff,
+        index: usize,
+        total: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
@@ -79,6 +94,12 @@ impl WorkspaceView {
         let row_active = menu_active || renaming;
         div()
             .id(SharedString::from(format!("file-dir-{path}")))
+            .role(Role::TreeItem)
+            .aria_label(name.to_owned())
+            .aria_level(depth.saturating_add(1))
+            .aria_expanded(!collapsed_state.is_on())
+            .aria_position_in_set(index.saturating_add(1))
+            .aria_size_of_set(total)
             .relative()
             .w_full()
             .min_w(px(0.0))
@@ -181,12 +202,18 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "row renderers take the row content, nesting, position and context together"
+    )]
     pub(super) fn render_note_row(
         &self,
         path: &NotePath,
         note: &NoteId,
         title: &str,
         depth: usize,
+        index: usize,
+        total: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = self.theme;
@@ -214,6 +241,16 @@ impl WorkspaceView {
         let highlighted = selected || menu_active || renaming;
         let mut row = div()
             .id(SharedString::from(format!("file-{}", path.as_str())))
+            .role(Role::TreeItem)
+            .aria_label(title.to_owned())
+            .aria_level(depth.saturating_add(1))
+            .aria_selected(selected)
+            .aria_position_in_set(index.saturating_add(1))
+            .aria_size_of_set(total)
+            .when(
+                selected,
+                gpui::StatefulInteractiveElement::aria_active_descendant,
+            )
             .relative()
             .w_full()
             .min_w(px(0.0))
@@ -329,6 +366,10 @@ impl WorkspaceView {
         .into_any_element()
     }
 
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "row renderers take the row content, nesting, position and context together"
+    )]
     pub(super) fn render_external_row(
         &self,
         path: &str,
@@ -336,6 +377,8 @@ impl WorkspaceView {
         title: &str,
         kind: ExternalKind,
         depth: usize,
+        index: usize,
+        total: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let icon_name = match kind {
@@ -358,6 +401,16 @@ impl WorkspaceView {
         };
         let mut row = div()
             .id(SharedString::from(format!("file-{path}")))
+            .role(Role::TreeItem)
+            .aria_label(title.to_owned())
+            .aria_level(depth.saturating_add(1))
+            .aria_selected(selected)
+            .aria_position_in_set(index.saturating_add(1))
+            .aria_size_of_set(total)
+            .when(
+                selected,
+                gpui::StatefulInteractiveElement::aria_active_descendant,
+            )
             .relative()
             .w_full()
             .min_w(px(0.0))
@@ -455,12 +508,24 @@ impl WorkspaceView {
         id: &'static str,
         icon_name: IconName,
         color: gpui::Hsla,
+        expanded: bool,
+        focusable: bool,
         theme: &Theme,
         on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
     ) -> AnyElement {
         let hover = theme.hover;
+        let label = crate::a11y::sidebar_toggle_label(id);
         div()
             .id(id)
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_expanded(expanded)
+            .when(focusable, |button| {
+                button
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(crate::a11y::focus_ring(*theme))
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -492,6 +557,8 @@ impl WorkspaceView {
         };
         div()
             .id("activity-rail")
+            .role(Role::Toolbar)
+            .aria_label("Activity rail")
             .flex()
             .flex_col()
             .items_center()
@@ -521,6 +588,8 @@ impl WorkspaceView {
                         } else {
                             theme.muted
                         },
+                        self.left_visible,
+                        self.background_controls_focusable(),
                         &theme,
                         cx.listener(|this, _event, window, cx| {
                             this.left_visible = !this.left_visible;
@@ -663,7 +732,11 @@ impl WorkspaceView {
         let rows = &self.sidebar_cache.file_tree.rows;
         let mut tree = div()
             .id("file-tree")
-            .track_focus(&self.file_tree_focus)
+            .role(Role::Tree)
+            .aria_label("Files")
+            .when(self.background_controls_focusable(), |tree| {
+                tree.track_focus(&self.file_tree_focus)
+            })
             .key_context("FileTree")
             .flex()
             .flex_col()

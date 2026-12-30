@@ -41,7 +41,13 @@ impl WorkspaceView {
         let Some(target) = self.pending_focus.take() else {
             return;
         };
-        let handle = match target {
+        let handle = self.focus_handle_for_target(target, cx);
+        window.focus(&handle, cx);
+    }
+
+    /// Resolves a workspace focus target to its GPUI focus handle.
+    pub(super) fn focus_handle_for_target(&self, target: FocusTarget, cx: &App) -> FocusHandle {
+        match target {
             FocusTarget::Workspace | FocusTarget::ConfirmUnsaved => self.workspace_focus.clone(),
             FocusTarget::Editor => self.editor.read(cx).focus_handle(cx),
             FocusTarget::Welcome => self.welcome_input.read(cx).focus_handle(cx),
@@ -87,8 +93,80 @@ impl WorkspaceView {
                 |view| view.read(cx).focus_handle(cx),
             ),
             FocusTarget::TabSwitcher => self.tab_switcher_focus.clone(),
+        }
+    }
+
+    /// Cycles focus between the visible workspace regions: the left sidebar,
+    /// the note area, and the right sidebar.
+    pub(super) fn focus_next_region_action(
+        &mut self,
+        _: &FocusNextRegion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cycle_focus_region(1, window, cx);
+    }
+
+    /// Cycles focus between the visible workspace regions in reverse.
+    pub(super) fn focus_previous_region_action(
+        &mut self,
+        _: &FocusPreviousRegion,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.cycle_focus_region(-1, window, cx);
+    }
+
+    /// The focus target each visible region hands focus to when cycling.
+    fn focus_region_targets(&self) -> Vec<FocusTarget> {
+        let mut regions = Vec::new();
+        if !self.focus_mode && self.left_visible {
+            let left = match self.sidebar_tab {
+                SidebarTab::Files => Some(FocusTarget::FileTree),
+                SidebarTab::Search => Some(FocusTarget::Search),
+                SidebarTab::Tags => Some(FocusTarget::TagList),
+                SidebarTab::Bookmarks | SidebarTab::Calendar => None,
+            };
+            if let Some(target) = left {
+                regions.push(target);
+            }
+        }
+        regions.push(self.note_focus_target());
+        if !self.focus_mode && self.right_visible && self.note_pane == NotePane::Backlinks {
+            regions.push(FocusTarget::BacklinkList);
+        }
+        regions
+    }
+
+    fn cycle_focus_region(
+        &mut self,
+        direction: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let regions = self.focus_region_targets();
+        if regions.is_empty() {
+            return;
+        }
+        let handles: Vec<FocusHandle> = regions
+            .iter()
+            .map(|target| self.focus_handle_for_target(*target, cx))
+            .collect();
+        let focused = window.focused(cx);
+        let current =
+            focused.and_then(|focused| handles.iter().position(|handle| *handle == focused));
+        let len = isize::try_from(handles.len()).unwrap_or(isize::MAX);
+        let next = match current {
+            Some(index) => {
+                let index = isize::try_from(index).unwrap_or(0);
+                usize::try_from((index + direction).rem_euclid(len)).unwrap_or(0)
+            }
+            None if direction >= 0 => 0,
+            None => handles.len().saturating_sub(1),
         };
-        window.focus(&handle, cx);
+        if let Some(handle) = handles.get(next) {
+            window.focus(handle, cx);
+        }
     }
 
     pub(super) fn command_palette(

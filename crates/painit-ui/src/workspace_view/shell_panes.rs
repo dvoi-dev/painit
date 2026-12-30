@@ -184,6 +184,9 @@ impl WorkspaceView {
         } else {
             let mut title_pill = div()
                 .id("pane-title-rename")
+                .role(Role::Heading)
+                .aria_level(1)
+                .aria_label(tab.title().to_owned())
                 .min_w(px(0.0))
                 .flex()
                 .flex_row()
@@ -469,6 +472,9 @@ impl WorkspaceView {
                 "tab-strip-{}",
                 pane.id().value()
             )))
+            .role(Role::TabList)
+            .aria_label("Open tabs")
+            .aria_orientation(gpui::Orientation::Horizontal)
             .flex()
             .flex_row()
             .items_center()
@@ -483,7 +489,8 @@ impl WorkspaceView {
             .on_drop(cx.listener(move |this, drag: &TabDrag, _window, cx| {
                 this.drop_tab_on_pane(drag.tab, tab_pane_id, cx);
             }));
-        for tab in pane.tabs() {
+        let tab_count = pane.tabs().len();
+        for (tab_index, tab) in pane.tabs().iter().enumerate() {
             let active = pane.active_tab_id() == Some(tab.id());
             let tab_id = tab.id();
             let note = tab.note().clone();
@@ -496,8 +503,19 @@ impl WorkspaceView {
             let linked = tab.link().is_some();
             let dirty = tab.is_dirty();
             let drag_label: SharedString = tab.title().to_owned().into();
+            let title_text = tab.title().to_owned();
             let mut pill = div()
                 .id(SharedString::from(format!("tab-{}", tab_id.value())))
+                .role(Role::Tab)
+                .aria_label(crate::a11y::tab_label(&title_text, dirty))
+                .aria_selected(active)
+                .aria_position_in_set(tab_index.saturating_add(1))
+                .aria_size_of_set(tab_count)
+                .when(self.background_controls_focusable(), |pill| {
+                    pill.focusable()
+                        .tab_stop(true)
+                        .focus_visible(crate::a11y::focus_ring(theme))
+                })
                 .relative()
                 .flex()
                 .flex_row()
@@ -600,6 +618,14 @@ impl WorkspaceView {
                 pill = pill.child(
                     div()
                         .id(SharedString::from(format!("pin-{}", tab_id.value())))
+                        .role(Role::Button)
+                        .aria_label(format!("Unpin {title_text}"))
+                        .when(self.background_controls_focusable(), |button| {
+                            button
+                                .focusable()
+                                .tab_stop(true)
+                                .focus_visible(crate::a11y::focus_ring(theme))
+                        })
                         .size(px(16.0))
                         .flex_shrink_0()
                         .flex()
@@ -659,6 +685,14 @@ impl WorkspaceView {
                 tab.child(
                     div()
                         .id(SharedString::from(format!("close-{}", tab_id.value())))
+                        .role(Role::Button)
+                        .aria_label(format!("Close {title_text}"))
+                        .when(self.background_controls_focusable(), |button| {
+                            button
+                                .focusable()
+                                .tab_stop(true)
+                                .focus_visible(crate::a11y::focus_ring(theme))
+                        })
                         .size(px(16.0))
                         .flex_shrink_0()
                         .flex()
@@ -680,6 +714,14 @@ impl WorkspaceView {
             .child(
                 div()
                     .id("new-tab")
+                    .role(Role::Button)
+                    .aria_label("New note")
+                    .when(self.background_controls_focusable(), |button| {
+                        button
+                            .focusable()
+                            .tab_stop(true)
+                            .focus_visible(crate::a11y::focus_ring(theme))
+                    })
                     .flex()
                     .items_center()
                     .justify_center()
@@ -700,6 +742,8 @@ impl WorkspaceView {
                 } else {
                     theme.muted
                 },
+                self.right_visible,
+                self.background_controls_focusable(),
                 &theme,
                 cx.listener(|this, _event, window, cx| {
                     this.right_visible = !this.right_visible;
@@ -755,6 +799,8 @@ impl WorkspaceView {
                 let scroll = self.editor.read(cx).scroll_handle().clone();
                 div()
                     .id("editor-scroll")
+                    .role(Role::Region)
+                    .aria_label("Editor")
                     .flex()
                     .flex_col()
                     .flex_1()
@@ -808,6 +854,8 @@ impl WorkspaceView {
                     .map_or(&empty, |cached| &cached.parsed);
                 div()
                     .id("preview-scroll")
+                    .role(Role::Document)
+                    .aria_label("Reading view")
                     .flex()
                     .flex_col()
                     .flex_1()
