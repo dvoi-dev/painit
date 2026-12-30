@@ -1774,6 +1774,8 @@ fn live_preview_tables_fit_their_row_height(cx: &mut gpui::TestAppContext) {
 
 /// A resolver that maps three generated test images into a temp directory.
 struct TableImageResolver {
+    /// Kept alive so the generated images outlive the resolver.
+    _dir: tempfile::TempDir,
     square: PathBuf,
     wide: PathBuf,
     tall: PathBuf,
@@ -1781,18 +1783,22 @@ struct TableImageResolver {
 
 impl TableImageResolver {
     fn new() -> Self {
-        let dir = tempfile::tempdir().expect("temp dir").keep();
+        let dir = tempfile::tempdir().expect("temp dir");
         let save = |name: &str, width: u32, height: u32| {
-            let path = dir.join(name);
+            let path = dir.path().join(name);
             let image =
                 image::RgbaImage::from_pixel(width, height, image::Rgba([200, 100, 50, 255]));
             image.save(&path).expect("save test image");
             path
         };
+        let square = save("square.png", 128, 128);
+        let wide = save("wide.png", 400, 100);
+        let tall = save("tall.png", 100, 400);
         Self {
-            square: save("square.png", 128, 128),
-            wide: save("wide.png", 400, 100),
-            tall: save("tall.png", 100, 400),
+            _dir: dir,
+            square,
+            wide,
+            tall,
         }
     }
 }

@@ -1486,7 +1486,7 @@ fn image_element(
         image.max_h(px(fallback_max_height))
     };
     div()
-        .my(px(6.0))
+        .my(px(EMBED_IMAGE_MARGIN_Y))
         .rounded(px(RADIUS_S))
         .overflow_hidden()
         .child(image)
@@ -1501,7 +1501,7 @@ fn remote_image(url: &str, label: &str, ctx: &RenderCtx<'_>) -> AnyElement {
     let text = if label.is_empty() { url } else { label };
     div()
         .id(ctx.ids.id("remote-image"))
-        .px(px(4.0))
+        .px(px(CHIP_PAD_X))
         .rounded(px(RADIUS_S))
         .bg(ctx.theme.panel_alt)
         .text_color(ctx.theme.primary)
@@ -1970,8 +1970,30 @@ fn render_paragraph(
         .into_any_element()
 }
 
+/// Metrics of the inline widgets `render_inlines_wrapped` draws. Live
+/// Preview's table geometry reads them too, so a cell is measured the way it
+/// is drawn.
+pub(crate) const CODE_PAD_X: f32 = 5.0;
+pub(crate) const CODE_PAD_Y: f32 = 1.0;
+pub(crate) const TAG_PAD_X: f32 = 6.0;
+pub(crate) const TAG_PAD_Y: f32 = 1.0;
+/// The tag chip's `border_1()` on every side.
+pub(crate) const TAG_BORDER: f32 = 1.0;
+pub(crate) const TAG_TEXT_SCALE: f32 = 0.85;
+pub(crate) const HIGHLIGHT_PAD_X: f32 = 2.0;
+/// Horizontal padding around a placeholder chip: an unresolved embed, a
+/// remote image, an image fallback or a block reference.
+pub(crate) const CHIP_PAD_X: f32 = 4.0;
+pub(crate) const FOOTNOTE_TEXT_SCALE: f32 = 0.75;
+pub(crate) const BLOCK_REF_TEXT_SCALE: f32 = 0.8;
+/// Largest height an inline or table-cell image may take, in font sizes.
+pub(crate) const INLINE_IMAGE_MAX_HEIGHT: f32 = 8.0;
+/// Vertical margin around an image embed and around an inline image.
+pub(crate) const EMBED_IMAGE_MARGIN_Y: f32 = 6.0;
+pub(crate) const INLINE_IMAGE_MARGIN_Y: f32 = 2.0;
+
 /// Whether every span is plain styled text that one `StyledText` can draw.
-fn text_only_spans(inlines: &[InlineSpan]) -> bool {
+pub(crate) fn text_only_spans(inlines: &[InlineSpan]) -> bool {
     !inlines.is_empty()
         && inlines.iter().all(|span| {
             matches!(
@@ -2080,8 +2102,8 @@ fn render_inlines_wrapped(
                     .font_family(crate::fonts::mono())
                     .text_color(theme.code)
                     .bg(theme.panel_alt)
-                    .px(px(5.0))
-                    .py(px(1.0))
+                    .px(px(CODE_PAD_X))
+                    .py(px(CODE_PAD_Y))
                     .rounded(px(RADIUS_S))
                     .child(code.clone())
                     .into_any_element(),
@@ -2127,7 +2149,7 @@ fn render_inlines_wrapped(
                     div()
                         .bg(bg)
                         .rounded(px(RADIUS_S))
-                        .px(px(2.0))
+                        .px(px(HIGHLIGHT_PAD_X))
                         .text_color(color)
                         .child(SharedString::from(word))
                         .into_any_element()
@@ -2135,13 +2157,13 @@ fn render_inlines_wrapped(
             }
             InlineSpan::Tag(tag) => tokens.push(InlineToken::atomic(
                 div()
-                    .px(px(6.0))
-                    .py(px(1.0))
+                    .px(px(TAG_PAD_X))
+                    .py(px(TAG_PAD_Y))
                     .rounded(px(RADIUS_M))
                     .bg(theme.secondary_container)
                     .border_1()
                     .border_color(theme.border)
-                    .text_size(px(body_size * 0.85))
+                    .text_size(px(body_size * TAG_TEXT_SCALE))
                     .text_color(theme.primary)
                     .child(SharedString::from(tag.as_str()))
                     .into_any_element(),
@@ -2205,7 +2227,7 @@ fn render_inlines_wrapped(
                         tokens.push(InlineToken::atomic(image_element(
                             path,
                             embed,
-                            body_size * 8.0,
+                            body_size * INLINE_IMAGE_MAX_HEIGHT,
                         )));
                         continue;
                     }
@@ -2216,7 +2238,7 @@ fn render_inlines_wrapped(
                     .unwrap_or_else(|| format!("![[{}]]", embed.target));
                 let element = div()
                     .id(ids.id("embed"))
-                    .px(px(4.0))
+                    .px(px(CHIP_PAD_X))
                     .rounded(px(RADIUS_S))
                     .bg(theme.panel_alt)
                     .text_color(theme.muted)
@@ -2286,16 +2308,16 @@ fn render_inlines_wrapped(
                 if let Some(source) = resolved {
                     tokens.push(InlineToken::atomic(
                         div()
-                            .my(px(2.0))
+                            .my(px(INLINE_IMAGE_MARGIN_Y))
                             .rounded(px(RADIUS_S))
                             .overflow_hidden()
-                            .child(img(source).max_h(px(body_size * 8.0)))
+                            .child(img(source).max_h(px(body_size * INLINE_IMAGE_MAX_HEIGHT)))
                             .into_any_element(),
                     ));
                 } else {
                     tokens.push(InlineToken::atomic(
                         div()
-                            .px(px(4.0))
+                            .px(px(CHIP_PAD_X))
                             .rounded(px(RADIUS_S))
                             .bg(theme.panel_alt)
                             .text_color(theme.muted)
@@ -2314,18 +2336,18 @@ fn render_inlines_wrapped(
             InlineSpan::FootnoteRef { number, .. } => tokens.push(InlineToken::atomic(
                 div()
                     .id(ids.id("footnote"))
-                    .text_size(px(body_size * 0.75))
+                    .text_size(px(body_size * FOOTNOTE_TEXT_SCALE))
                     .text_color(theme.primary)
                     .child(SharedString::from(format!("[{number}]")))
                     .into_any_element(),
             )),
             InlineSpan::BlockRef(id) => tokens.push(InlineToken::atomic(
                 div()
-                    .px(px(4.0))
+                    .px(px(CHIP_PAD_X))
                     .rounded(px(RADIUS_S))
                     .bg(theme.panel_alt)
                     .text_color(theme.muted)
-                    .text_size(px(body_size * 0.8))
+                    .text_size(px(body_size * BLOCK_REF_TEXT_SCALE))
                     .child(SharedString::from(format!("^{id}")))
                     .into_any_element(),
             )),

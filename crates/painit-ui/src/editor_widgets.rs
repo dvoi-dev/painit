@@ -36,7 +36,7 @@ use painit_core::strip_markdown_extension;
 use crate::editor_lines::{Lines, Splice};
 use crate::editor_preview::{fence_end, fence_open};
 use crate::media::{self, MediaKind};
-use crate::preview::{self, EmbedResolver, LinkHandler, LinkHoverHandler, ParsedMarkdown};
+use crate::preview::{self, EmbedResolver, LinkHandler, LinkHoverHandler, ParsedMarkdown, render};
 use crate::theme::{FONT_TEXT, LINE_HEIGHT_NORMAL, Theme};
 
 /// Room above and below a widget, in pixels.
@@ -930,7 +930,7 @@ fn cell_content_height(
             if inlines.is_empty() {
                 return 0.0;
             }
-            if text_only_cell(inlines) {
+            if preview::render::text_only_spans(inlines) {
                 let text = preview::inlines_text(inlines);
                 return wrapped_lines_in(&text, font, font_size, width, window) as f32
                     * line_height;
@@ -940,20 +940,6 @@ fn cell_content_height(
             flex_height(&clusters, width)
         }
     }
-}
-
-/// Whether `preview::render_inlines` draws the cell as one shaped text block.
-fn text_only_cell(inlines: &[preview::InlineSpan]) -> bool {
-    !inlines.is_empty()
-        && inlines.iter().all(|span| {
-            matches!(
-                span,
-                preview::InlineSpan::Text(_)
-                    | preview::InlineSpan::Bold(_)
-                    | preview::InlineSpan::Italic(_)
-                    | preview::InlineSpan::Strike(_)
-            )
-        })
 }
 
 /// The flex items a rendered cell lays out: adjacent inline tokens with no
@@ -1065,16 +1051,23 @@ fn cell_tokens(
                 );
             }
             InlineSpan::Highlight { text, .. } => {
-                // `px(2.0)` on each side of every word.
-                push_cell_words(&mut tokens, text, font, font_size, line_height, 4.0, window);
+                push_cell_words(
+                    &mut tokens,
+                    text,
+                    font,
+                    font_size,
+                    line_height,
+                    both_sides(render::HIGHLIGHT_PAD_X),
+                    window,
+                );
             }
             InlineSpan::Code(code) => {
                 let mut mono = gpui::font(crate::fonts::mono());
                 mono.weight = font.weight;
                 mono.style = font.style;
                 tokens.push(cell_atomic(
-                    text_width(code, &mono, font_size, window) + 10.0,
-                    line_height + 2.0,
+                    text_width(code, &mono, font_size, window) + both_sides(render::CODE_PAD_X),
+                    line_height + both_sides(render::CODE_PAD_Y),
                 ));
             }
             InlineSpan::Math { tex, display } => {
@@ -1097,10 +1090,10 @@ fn cell_tokens(
                 });
             }
             InlineSpan::Tag(tag) => {
-                // `px(6.0)`, `py(1.0)` and a 1px border on every side.
                 tokens.push(cell_atomic(
-                    text_width(tag, font, font_size * 0.85, window) + 14.0,
-                    line_height + 4.0,
+                    text_width(tag, font, font_size * render::TAG_TEXT_SCALE, window)
+                        + both_sides(render::TAG_PAD_X + render::TAG_BORDER),
+                    line_height + both_sides(render::TAG_PAD_Y + render::TAG_BORDER),
                 ));
             }
             InlineSpan::WikiLink { label, .. } | InlineSpan::Link { text: label, .. } => {
@@ -1127,8 +1120,8 @@ fn cell_tokens(
                         target.width,
                         target.height,
                         Some(width),
-                        font_size * 8.0,
-                        6.0,
+                        font_size * render::INLINE_IMAGE_MAX_HEIGHT,
+                        render::EMBED_IMAGE_MARGIN_Y,
                     );
                     tokens.push(cell_atomic(width, height));
                     continue;
@@ -1138,7 +1131,7 @@ fn cell_tokens(
                     .clone()
                     .unwrap_or_else(|| format!("![[{}]]", target.target));
                 tokens.push(cell_atomic(
-                    text_width(&label, font, font_size, window) + 8.0,
+                    text_width(&label, font, font_size, window) + both_sides(render::CHIP_PAD_X),
                     line_height,
                 ));
             }
@@ -1147,7 +1140,7 @@ fn cell_tokens(
                 if media::is_remote(target) {
                     let label = if alt.is_empty() { target } else { alt };
                     tokens.push(cell_atomic(
-                        text_width(label, font, font_size, window) + 8.0,
+                        text_width(label, font, font_size, window) + both_sides(render::CHIP_PAD_X),
                         line_height,
                     ));
                     continue;
@@ -1159,13 +1152,19 @@ fn cell_tokens(
                     None => Some(PathBuf::from(target)),
                 };
                 if let Some(path) = resolved {
-                    let (width, height) =
-                        image_token_size(&path, None, None, None, font_size * 8.0, 2.0);
+                    let (width, height) = image_token_size(
+                        &path,
+                        None,
+                        None,
+                        None,
+                        font_size * render::INLINE_IMAGE_MAX_HEIGHT,
+                        render::INLINE_IMAGE_MARGIN_Y,
+                    );
                     tokens.push(cell_atomic(width, height));
                 } else {
                     let label = if alt.is_empty() { src } else { alt };
                     tokens.push(cell_atomic(
-                        text_width(label, font, font_size, window) + 8.0,
+                        text_width(label, font, font_size, window) + both_sides(render::CHIP_PAD_X),
                         line_height,
                     ));
                 }
@@ -1185,20 +1184,35 @@ fn cell_tokens(
             InlineSpan::FootnoteRef { number, .. } => {
                 let label = format!("[{number}]");
                 tokens.push(cell_atomic(
-                    text_width(&label, font, font_size * 0.75, window),
+                    text_width(
+                        &label,
+                        font,
+                        font_size * render::FOOTNOTE_TEXT_SCALE,
+                        window,
+                    ),
                     line_height,
                 ));
             }
             InlineSpan::BlockRef(id) => {
                 let label = format!("^{id}");
                 tokens.push(cell_atomic(
-                    text_width(&label, font, font_size * 0.8, window) + 8.0,
+                    text_width(
+                        &label,
+                        font,
+                        font_size * render::BLOCK_REF_TEXT_SCALE,
+                        window,
+                    ) + both_sides(render::CHIP_PAD_X),
                     line_height,
                 ));
             }
         }
     }
     tokens
+}
+
+/// A widget's padding or border on both opposite sides.
+const fn both_sides(padding: f32) -> f32 {
+    padding * 2.0
 }
 
 /// The height of a flex-wrap row of `items` at `width`.
