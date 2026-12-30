@@ -9,70 +9,6 @@ use std::collections::BTreeSet;
 
 use super::*;
 
-/// Fenced code block marker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Fence {
-    marker: u8,
-    len: usize,
-}
-
-impl Fence {
-    /// Returns the fence marker character.
-    const fn marker(self) -> u8 {
-        self.marker
-    }
-}
-
-/// Fenced code state from line to line, including fences inside blockquotes
-/// and callouts.
-#[derive(Debug, Default)]
-pub(crate) struct FenceState {
-    /// The open fence and the number of quote markers around it.
-    pub(super) open: Option<(usize, Fence)>,
-}
-
-impl FenceState {
-    pub(super) const fn is_open(&self) -> bool {
-        self.open.is_some()
-    }
-
-    /// Returns whether `line` is a fence delimiter or fenced content.
-    pub(crate) fn consumes(&mut self, line: &str) -> bool {
-        if let Some((depth, fence)) = self.open {
-            let (found, rest) = strip_quote_markers(line, depth);
-            if found == depth {
-                if closes_fence(rest, fence) {
-                    self.open = None;
-                }
-                return true;
-            }
-            // The quote ended, and the fence with it.
-            self.open = None;
-        }
-        let (depth, rest) = strip_quote_markers(line, usize::MAX);
-        self.open = fence_start(rest).map(|fence| (depth, fence));
-        self.is_open()
-    }
-}
-
-/// Removes up to `max` `>` markers, returning how many and the rest.
-fn strip_quote_markers(line: &str, max: usize) -> (usize, &str) {
-    let mut depth = 0;
-    let mut rest = line;
-    while depth < max {
-        let (indent, trimmed) = leading_indent(rest);
-        let Some(after) = trimmed
-            .strip_prefix('>')
-            .filter(|_| indent <= MAX_HEADING_INDENT)
-        else {
-            break;
-        };
-        rest = after.strip_prefix([' ', '\t']).unwrap_or(after);
-        depth += 1;
-    }
-    (depth, rest)
-}
-
 /// Parsed link plus any warnings produced while scanning it.
 pub(super) struct ScannedLink {
     pub(super) link: WikiLink,
@@ -261,42 +197,6 @@ fn destination(line: &str, start: usize) -> Option<(LinkSpan, bool)> {
     let raw = rest.get(..length)?;
     let end = start.saturating_add(raw.find('#').unwrap_or(raw.len()));
     Some((LinkSpan { start, end }, false))
-}
-
-/// Detects the opening line of a fenced code block.
-fn fence_start(line: &str) -> Option<Fence> {
-    let (indent, trimmed) = leading_indent(line);
-    if indent > MAX_HEADING_INDENT {
-        return None;
-    }
-    let marker = *trimmed.as_bytes().first()?;
-    if marker != b'`' && marker != b'~' {
-        return None;
-    }
-    let len = trimmed.bytes().take_while(|byte| *byte == marker).count();
-    if len < 3 {
-        return None;
-    }
-    // CommonMark forbids backticks in the info string of a backtick fence;
-    // such a line is inline code with an unclosed run instead.
-    if marker == b'`' && trimmed.get(len..).is_some_and(|rest| rest.contains('`')) {
-        return None;
-    }
-    Some(Fence { marker, len })
-}
-
-/// Returns whether `line` closes `fence`.
-fn closes_fence(line: &str, fence: Fence) -> bool {
-    let (indent, trimmed) = leading_indent(line);
-    if indent > MAX_HEADING_INDENT {
-        return false;
-    }
-    let marker = fence.marker();
-    let len = trimmed.bytes().take_while(|byte| *byte == marker).count();
-    len >= fence.len
-        && trimmed
-            .get(len..)
-            .is_some_and(|rest| rest.trim().is_empty())
 }
 
 /// Replaces inline code spans with spaces while preserving byte offsets.
