@@ -7,9 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.11] - 2026-12-30
+
 ### Added
 
 - Screen reader support and keyboard focus: workspace controls expose AccessKit roles, names, and state, Tab and F6 move focus, and focused controls show a visible ring ([Accessibility](docs/user/accessibility.md)).
+- ui: add screen reader support and keyboard focus (92f1320)
+- bases: add a chart view (426fda5)
+- ui: show press, drag, resize and text cursors (b92a75c)
+- add vault backup, restore, and static HTML export (aa0e765)
+- editor: apply declarative snippet packs from Tab and the slash menu (f38fbbe)
+
+### Fixed
+
+- bases: polish chart accessibility and layout (98e09e1)
+- ui: satisfy clippy in the Bases chart view (d0642d7)
+- deps: bump zbus and zvariant past RustSec advisories (9afe950)
+- compile and lint the workspace for Windows (a6150fe)
+- ui: keep the cursor right when the view changes under the pointer (eac5646)
+- cli: use real command names in archive help (9400176)
+- cli: list vault archive commands in top-level help (d428416)
+- editor: remove a redundant clone in the snippet trigger test (76231c0)
+- editor: add the snippet backend trait methods left out of f38fbbe (02748e3)
+
+### Changed
+
+- core: keep fence state with the markdown block parser (af6c25c)
+- platform: extract the watcher batch accumulator into a module (48619c5)
+- core: extract the text buffer undo history into a module (57d937d)
+- cli: share one stdout helper across CLI modules (be5f0ff)
+- ui: extract the preview HTML parser into its own module (7448f47)
+- core: split markdown inline scanning and tests into modules (feeccb0)
+- ui: split workspace_window rendering and tests into modules (e3cdba7)
+- app: split the desktop backend into submodules (c4656c2)
+- ui: split text_area find and mouse handling into modules (90a07db)
+- ui: split pdf_view into embed and tests modules (a6ead6c)
 
 ## [0.16.10] - 2026-12-29
 
