@@ -133,7 +133,8 @@ numeric column it counts the rows in each category. `aggregate` defaults to
 `sum` and combines the rows that share an `x` value; rows without a finite
 number for `y` are skipped. `sort`, `limit`, and filters apply to the rows
 before they are folded into points, so the chart shows the same result set as
-the table view.
+the table view. A pie chart drops points with zero or negative values and says
+so when nothing positive remains.
 
 Charts are read-only: clicking a point does not edit a note. The other
 layouts' keys are left in the file when a view's `type` changes, and the chart

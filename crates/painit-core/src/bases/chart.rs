@@ -9,8 +9,8 @@ use indexmap::IndexMap;
 
 use crate::bases::base::GroupBy;
 use crate::bases::cell::text_of;
-use crate::bases::layout::{ChartAggregate, ChartLayout};
-use crate::bases::table::{Table, qualified_id};
+use crate::bases::layout::{ChartAggregate, ChartLayout, same_property};
+use crate::bases::table::Table;
 use crate::bases::value::Value;
 
 /// One drawn value: the category label on the x axis and the aggregated
@@ -179,11 +179,10 @@ impl Bucket {
 /// Finds the column `id` names, accepting either the bare or qualified
 /// spelling, case-insensitively like the rest of the Bases engine.
 fn find_column(table: &Table, id: &str) -> Option<usize> {
-    let wanted = qualified_id(id);
     table
         .columns
         .iter()
-        .position(|column| qualified_id(&column.id).eq_ignore_ascii_case(&wanted))
+        .position(|column| same_property(&column.id, id))
 }
 
 /// The first column other than `x` that carries at least one number.

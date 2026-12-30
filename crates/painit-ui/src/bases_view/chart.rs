@@ -5,7 +5,7 @@
 //! of the UI; lines and pie slices paint on a canvas because GPUI has no
 //! chart widget and those two need arcs. Nothing here writes to the vault.
 
-use gpui::{Bounds, ContentMask, Corners, Edges, Hsla, PathBuilder, fill, point, size};
+use gpui::{Bounds, ContentMask, Corners, Edges, Hsla, PathBuilder, Role, fill, point, size};
 use painit_core::bases::{ChartAggregate, ChartPoint, ChartType};
 
 use super::*;
@@ -44,6 +44,8 @@ impl BasesView {
         div()
             .id("bases-chart")
             .debug_selector(|| "bases-chart".to_owned())
+            .role(Role::Figure)
+            .aria_label(accessible_summary(series, layout.chart_type))
             .flex()
             .flex_col()
             .flex_1()
@@ -88,6 +90,18 @@ fn caption(series: &ChartSeries) -> String {
         };
         format!("{} of {y} by {x}", series.aggregate.label())
     }
+}
+
+/// What a screen reader reads for the chart as a whole.
+fn accessible_summary(series: &ChartSeries, chart_type: ChartType) -> String {
+    let kind = match chart_type {
+        ChartType::Bar => "Bar chart",
+        ChartType::Line => "Line chart",
+        ChartType::Pie => "Pie chart",
+    };
+    let count = series.points.len();
+    let noun = if count == 1 { "point" } else { "points" };
+    format!("{kind}: {}, {count} {noun}", caption(series))
 }
 
 /// The y range with zero included, widened when every point is equal so the
@@ -270,7 +284,8 @@ fn render_bar_chart(series: &ChartSeries, theme: &Theme) -> AnyElement {
                 .child(
                     div()
                         .relative()
-                        .w(px(total_width.max(1.0)))
+                        .w_full()
+                        .min_w(px(total_width.max(1.0)))
                         .h(px(CHART_HEIGHT + CHART_LABEL_HEIGHT))
                         .children(grid)
                         .child(div().flex().flex_row().items_start().children(columns)),
@@ -571,5 +586,22 @@ mod tests {
         assert_eq!(format_number(-0.4), "-0.4");
         assert_eq!(format_number(-0.001), "0");
         assert_eq!(format_number(1000.0), "1000");
+    }
+
+    #[test]
+    fn a_chart_summary_names_the_kind_caption_and_point_count() {
+        let series = ChartSeries {
+            x_label: "status".into(),
+            y_label: "rating".into(),
+            aggregate: ChartAggregate::Sum,
+            points: vec![ChartPoint {
+                label: "todo".into(),
+                value: 5.0,
+            }],
+        };
+        assert_eq!(
+            accessible_summary(&series, ChartType::Bar),
+            "Bar chart: Sum of rating by status, 1 point"
+        );
     }
 }
