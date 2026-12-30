@@ -6769,21 +6769,21 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  zbus 5.19.0 - https://crates.io/api/v1/crates/zbus/5.19.0/download
+  zbus 5.19.2 - https://crates.io/api/v1/crates/zbus/5.19.2/download
     Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>;
-  zbus 6.9.0 - https://crates.io/api/v1/crates/zbus/6.9.0/download
+  zbus 6.10.0 - https://crates.io/api/v1/crates/zbus/6.10.0/download
     Authors: Zeeshan Ali Khan <zeenix@z-gala.xyz>;
-  zbus_macros 5.19.0 - https://crates.io/api/v1/crates/zbus_macros/5.19.0/download
+  zbus_macros 5.19.2 - https://crates.io/api/v1/crates/zbus_macros/5.19.2/download
     Authors: Marc-André Lureau <marcandre.lureau@redhat.com>; Zeeshan Ali Khan <zeeshanak@gnome.org>;
-  zbus_macros 6.9.0 - https://crates.io/api/v1/crates/zbus_macros/6.9.0/download
+  zbus_macros 6.11.1 - https://crates.io/api/v1/crates/zbus_macros/6.11.1/download
     Authors: Marc-André Lureau <marcandre.lureau@redhat.com>; Zeeshan Ali Khan <zeenix@z-gala.xyz>;
   zbus_names 4.3.5 - https://crates.io/api/v1/crates/zbus_names/4.3.5/download
     Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>;
-  zbus_utils 6.2.0 - https://crates.io/api/v1/crates/zbus_utils/6.2.0/download
-    Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>; turbocooler <turbocooler@cocaine.ninja>;
+  zbus_utils 6.2.2 - https://crates.io/api/v1/crates/zbus_utils/6.2.2/download
+    Authors: Zeeshan Ali Khan <zeenix@z-gala.xyz>; turbocooler <turbocooler@cocaine.ninja>;
   zbus_xml 5.2.1 - https://crates.io/api/v1/crates/zbus_xml/5.2.1/download
     Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>;
-  zvariant 5.15.1 - https://crates.io/api/v1/crates/zvariant/5.15.1/download
+  zvariant 5.15.2 - https://crates.io/api/v1/crates/zvariant/5.15.2/download
     Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>;
   zvariant_derive 5.15.1 - https://crates.io/api/v1/crates/zvariant_derive/5.15.1/download
     Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>;
@@ -7095,6 +7095,8 @@ MIT License (MIT)
 Used by:
   zocket 0.2.2 - https://crates.io/api/v1/crates/zocket/0.2.2/download
     Authors: Zeeshan Ali Khan <zeenix@gmail.com>;
+  zocket 0.3.0 - https://crates.io/api/v1/crates/zocket/0.3.0/download
+    Authors: Zeeshan Ali Khan <zeenix@gmail.com>;
 
 Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
 
@@ -7127,8 +7129,8 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  zruntime 0.2.5 - https://crates.io/api/v1/crates/zruntime/0.2.5/download
-    Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>;
+  zruntime 0.3.1 - https://crates.io/api/v1/crates/zruntime/0.3.1/download
+    Authors: Zeeshan Ali Khan <zeenix@z-gala.xyz>;
 
 Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
 
@@ -7156,9 +7158,10 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-The broadcast channel (`src/broadcast.rs`), its tests (`src/tests/broadcast.rs`) and its
-benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
-(https://github.com/smol-rs/async-broadcast), under the license above and this notice:
+The broadcast channel (`src/broadcast/` and `src/sync/broadcast.rs`), its tests
+(`src/tests/broadcast.rs`) and its benchmark (`benches/broadcast.rs`) come from the
+async-broadcast crate (https://github.com/smol-rs/async-broadcast), under the license above and
+this notice:
 
 Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 
@@ -9324,7 +9327,7 @@ Used by:
     Authors: Luuk van der Duim <luukvanderduim@gmail.com>; Tait Hoyem<tait@tait.tech>;
   zmij 1.0.23 - https://crates.io/api/v1/crates/zmij/1.0.23/download
     Authors: David Tolnay <dtolnay@gmail.com>;
-  zvariant_utils 4.2.0 - https://crates.io/api/v1/crates/zvariant_utils/4.2.0/download
+  zvariant_utils 4.2.1 - https://crates.io/api/v1/crates/zvariant_utils/4.2.1/download
     Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>; turbocooler <turbocooler@cocaine.ninja>;
 
 Permission is hereby granted, free of charge, to any

@@ -1,8 +1,5 @@
 [advisories]
 version = 2
-ignore = [
-    { id = "RUSTSEC-2026-0724", reason = "zbus 5.19.0 comes from GPUI's dependencies and 5.x has no patched release; remove with .cargo/audit.toml once nothing needs zbus 5" },
-]
 yanked = "warn"
 
 [licenses]
@@ -58,11 +55,6 @@ allow = ["MPL-2.0"]
 multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
-# The RUSTSEC-2026-0724 ignore covers every copy of zbus, so keep the fixable
-# line from going back to a vulnerable release.
-deny = [
-    { name = "zbus", version = ">=6.0.0, <6.9.0", reason = "RUSTSEC-2026-0724 is fixed in 6.9.0" },
-]
 
 [sources]
 unknown-registry = "deny"
