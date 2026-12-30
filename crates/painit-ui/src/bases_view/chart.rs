@@ -147,7 +147,7 @@ fn palette(index: usize, theme: &Theme) -> Hsla {
         return *color;
     }
     let base = theme.accent;
-    let hue = (base.h + index as f32 * 0.618_034).fract();
+    let hue = (index as f32).mul_add(0.618_034, base.h).fract();
     Hsla {
         h: hue,
         s: base.s.max(0.55),
@@ -160,14 +160,15 @@ fn palette(index: usize, theme: &Theme) -> Hsla {
 /// area is inset by `inset` on both ends.
 fn y_axis(ticks: &[f64], min: f64, max: f64, height: f32, inset: f32, theme: &Theme) -> AnyElement {
     let range = (max - min).max(f64::EPSILON);
-    let inner = (height - inset * 2.0).max(1.0);
+    let inner = inset.mul_add(-2.0, height).max(1.0);
     div()
         .relative()
         .w(px(CHART_AXIS_WIDTH))
         .h(px(height))
         .flex_shrink_0()
         .children(ticks.iter().map(|tick| {
-            let top = (((max - tick) / range) as f32 * inner + inset - 8.0)
+            let top = (((max - tick) / range) as f32)
+                .mul_add(inner, inset - 8.0)
                 .clamp(0.0, (height - 14.0).max(0.0));
             div()
                 .absolute()
@@ -286,7 +287,7 @@ fn render_line_chart(series: &ChartSeries, theme: &Theme) -> AnyElement {
     let plot = canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
-            paint_line(bounds, &paint_points, min, max, theme, window);
+            paint_line(bounds, &paint_points, min, max, &theme, window);
         },
     )
     .w_full()
@@ -344,14 +345,14 @@ fn paint_line(
     points: &[ChartPoint],
     min: f64,
     max: f64,
-    theme: Theme,
+    theme: &Theme,
     window: &mut Window,
 ) {
     let width = f32::from(bounds.size.width);
     let height = f32::from(bounds.size.height);
     let range = (max - min).max(f64::EPSILON);
     let top = bounds.top() + px(LINE_INSET);
-    let inner = (height - LINE_INSET * 2.0).max(1.0);
+    let inner = LINE_INSET.mul_add(-2.0, height).max(1.0);
     let y_of = |value: f64| top + px(((max - value) / range) as f32 * inner);
     window.with_content_mask(Some(ContentMask { bounds }), |window| {
         for tick in ticks(min, max) {
@@ -502,7 +503,7 @@ fn paint_pie(
 ) {
     let width = f32::from(bounds.size.width);
     let height = f32::from(bounds.size.height);
-    let radius = (width.min(height) * 0.5 - 4.0).max(1.0);
+    let radius = f32::mul_add(width.min(height), 0.5, -4.0).max(1.0);
     let center = bounds.center();
     if slices.len() == 1 {
         let r = px(radius);
