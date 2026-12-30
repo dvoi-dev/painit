@@ -10,10 +10,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 
 - `painit plugin new` scaffold, hot reload during development, and installing plugins from a ZIP or URL
 
-## Bases
-
-- Chart view for Bases
-
 ## Design
 
 - Design update (Not allowed to work on)
@@ -29,7 +25,6 @@ Features and work still to come, grouped by area. Remove an entry in the PR that
 1. **Linux Release & Stability:** Wayland/X11 manual check (owner).
 2. **Non-UI features:** snippet packs and plugin development.
 3. **Accessibility:** keyboard focus and screen reader support, before new UI surfaces land.
-4. **UI features:** the Bases chart view.
-5. **Localized interface:** German first, once the strings of the features above exist.
-6. **Windows and macOS packages:** last, once the feature set is stable.
-7. **Design update:** when the owner allows it.
+4. **Localized interface:** German first, once the strings of the features above exist.
+5. **Windows and macOS packages:** last, once the feature set is stable.
+6. **Design update:** when the owner allows it.

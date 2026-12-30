@@ -280,6 +280,71 @@ fn a_kanban_column_builds_only_visible_cards(cx: &mut TestAppContext) {
     assert!(visual.debug_bounds("bases-card-399-1").is_none());
 }
 
+fn chart_vault(view: &str) -> tempfile::TempDir {
+    vault(&[
+        ("a.md", "---\nstatus: todo\nrating: 2\n---\n"),
+        ("b.md", "---\nstatus: todo\nrating: 3\n---\n"),
+        ("c.md", "---\nstatus: done\nrating: 5\n---\n"),
+        (
+            "t.base",
+            &format!(
+                "filters: 'file.ext == \"md\"'\nviews:\n  - {view}\n    name: V\n    x: status\n    y: rating\n"
+            ),
+        ),
+    ])
+}
+
+#[gpui::test]
+fn a_chart_view_draws_one_bar_per_category(cx: &mut TestAppContext) {
+    let directory = chart_vault("type: chart");
+    let (view, visual) = open_in_window(cx, directory.path());
+    assert!(visual.debug_bounds("bases-chart").is_some());
+    let first = visual.debug_bounds("bases-chart-bar-0").expect("first bar");
+    let second = visual
+        .debug_bounds("bases-chart-bar-1")
+        .expect("second bar");
+    assert_eq!(first.origin.y, second.origin.y);
+    assert!(visual.debug_bounds("bases-chart-bar-2").is_none());
+    let series = view
+        .read_with(visual, |view, _| view.chart.clone())
+        .expect("a chart series");
+    let points: Vec<(&str, f64)> = series
+        .points
+        .iter()
+        .map(|point| (point.label.as_str(), point.value))
+        .collect();
+    assert_eq!(points, [("todo", 5.0), ("done", 5.0)]);
+}
+
+#[gpui::test]
+fn a_chart_view_renders_a_line(cx: &mut TestAppContext) {
+    let directory = chart_vault("type: chart\n    chartType: line");
+    let (_view, visual) = open_in_window(cx, directory.path());
+    assert!(visual.debug_bounds("bases-chart").is_some());
+    assert!(visual.debug_bounds("bases-chart-line").is_some());
+}
+
+#[gpui::test]
+fn a_chart_view_renders_a_pie(cx: &mut TestAppContext) {
+    let directory = chart_vault("type: chart\n    chartType: pie");
+    let (_view, visual) = open_in_window(cx, directory.path());
+    assert!(visual.debug_bounds("bases-chart").is_some());
+    assert!(visual.debug_bounds("bases-chart-pie").is_some());
+}
+
+#[gpui::test]
+fn a_chart_with_nothing_to_plot_says_so(cx: &mut TestAppContext) {
+    let directory = vault(&[
+        ("a.md", "---\nstatus: todo\n---\n"),
+        (
+            "t.base",
+            "views:\n  - type: chart\n    name: V\n    x: status\n    y: missing\n",
+        ),
+    ]);
+    let (_view, visual) = open_in_window(cx, directory.path());
+    assert!(visual.debug_bounds("bases-chart-empty").is_some());
+}
+
 const PLAIN: &str = "filters: 'file.ext == \"md\"'\nviews:\n  - type: table\n    name: T\n    order: [file.name, status]\n";
 
 #[gpui::test]

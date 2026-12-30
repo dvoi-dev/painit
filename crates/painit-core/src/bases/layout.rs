@@ -19,6 +19,13 @@
 //! | `list` | `markers` | dropdown | `bullet`, `number`, `none` | `bullet` |
 //! | `list` | `separator` | text | any string | `", "` |
 //! | `list` | `indentProperties` | toggle | `true`, `false` | `false` (absent) |
+//! | `chart` | `chartType` | dropdown | `bar`, `line`, `pie` | `bar` (absent) |
+//! | `chart` | `x` | property picker | a qualified property id | absent |
+//! | `chart` | `y` | property picker | a qualified property id | absent |
+//! | `chart` | `aggregate` | dropdown | `sum`, `mean`, `count`, `min`, `max` | `sum` (absent) |
+//!
+//! The `chart` row is painit's own layout rather than an Obsidian
+//! registration; it follows the same preserved-key rules as the rest.
 //!
 //! Two rules decide how this module behaves, and both are observed:
 //!
@@ -46,14 +53,15 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::bases::table::qualified_id;
 
-/// The four layouts the application registers, in the order the Configure view
-/// page's Layout combobox offers them: the name, the label and the
-/// `lucide-*` icon of each.
+/// The layouts painit registers, in the order the Configure view page's Layout
+/// combobox offers them: the name, the label and the `lucide-*` icon of each.
+/// The first four are Obsidian's own registrations; `chart` is painit's.
 pub const LAYOUTS: &[(&str, &str, &str)] = &[
     ("table", "Table", "table"),
     ("cards", "Cards", "layout-grid"),
     ("list", "List", "list"),
     ("kanban", "Kanban", "kanban-square"),
+    ("chart", "Chart", "chart-column"),
 ];
 
 /// The key the list layout's "Indent properties" toggle writes.
@@ -79,15 +87,16 @@ pub fn kind_icon(kind: &str) -> Option<&'static str> {
 
 /// A view's layout and the keys that layout reads.
 ///
-/// `Unknown` is a `type` outside the four registered ones. The file still
-/// parses and the type is kept; the view draws "Unknown view type: x" and no
-/// rows, which is [`crate::bases::Table::unknown_kind`].
+/// `Unknown` is a `type` outside the registered ones. The file still parses
+/// and the type is kept; the view draws "Unknown view type: x" and no rows,
+/// which is [`crate::bases::Table::unknown_kind`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum Layout {
     Table(TableLayout),
     Cards(CardsLayout),
     List(ListLayout),
     Kanban(KanbanLayout),
+    Chart(ChartLayout),
     Unknown(String),
 }
 
@@ -105,6 +114,7 @@ impl Layout {
             "cards" => Layout::Cards(CardsLayout::of(view)),
             "list" => Layout::List(ListLayout::of(view)),
             "kanban" => Layout::Kanban(KanbanLayout::of(view)),
+            "chart" => Layout::Chart(ChartLayout::of(view)),
             other => Layout::Unknown(other.to_string()),
         }
     }
@@ -116,13 +126,138 @@ impl Layout {
             Layout::Cards(_) => "cards",
             Layout::List(_) => "list",
             Layout::Kanban(_) => "kanban",
+            Layout::Chart(_) => "chart",
             Layout::Unknown(k) => k,
         }
     }
 
-    /// Whether this is one of the four registered layouts.
+    /// Whether this is one of the registered layouts.
     pub fn is_known(&self) -> bool {
         !matches!(self, Layout::Unknown(_))
+    }
+}
+
+/// `chartType`: the kind of chart a chart view draws.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChartType {
+    #[default]
+    Bar,
+    Line,
+    Pie,
+}
+
+impl ChartType {
+    /// The string the key carries. Bar is the default, so its key is absent.
+    pub fn key(self) -> &'static str {
+        match self {
+            ChartType::Bar => "",
+            ChartType::Line => "line",
+            ChartType::Pie => "pie",
+        }
+    }
+
+    /// The label a chart type dropdown shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            ChartType::Bar => "Bar",
+            ChartType::Line => "Line",
+            ChartType::Pie => "Pie",
+        }
+    }
+
+    /// Every type, in the order the dropdown offers them.
+    pub fn all() -> [ChartType; 3] {
+        [ChartType::Bar, ChartType::Line, ChartType::Pie]
+    }
+
+    fn of(s: Option<&str>) -> ChartType {
+        match s {
+            Some("line") => ChartType::Line,
+            Some("pie") => ChartType::Pie,
+            _ => ChartType::Bar,
+        }
+    }
+}
+
+/// `aggregate`: how rows that share an x value combine into one point.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ChartAggregate {
+    #[default]
+    Sum,
+    Mean,
+    Count,
+    Min,
+    Max,
+}
+
+impl ChartAggregate {
+    /// The string the key carries. Sum is the default, so its key is absent.
+    pub fn key(self) -> &'static str {
+        match self {
+            ChartAggregate::Sum => "",
+            ChartAggregate::Mean => "mean",
+            ChartAggregate::Count => "count",
+            ChartAggregate::Min => "min",
+            ChartAggregate::Max => "max",
+        }
+    }
+
+    /// The label an aggregate dropdown shows.
+    pub fn label(self) -> &'static str {
+        match self {
+            ChartAggregate::Sum => "Sum",
+            ChartAggregate::Mean => "Mean",
+            ChartAggregate::Count => "Count",
+            ChartAggregate::Min => "Min",
+            ChartAggregate::Max => "Max",
+        }
+    }
+
+    /// Every aggregate, in the order the dropdown offers them.
+    pub fn all() -> [ChartAggregate; 5] {
+        [
+            ChartAggregate::Sum,
+            ChartAggregate::Mean,
+            ChartAggregate::Count,
+            ChartAggregate::Min,
+            ChartAggregate::Max,
+        ]
+    }
+
+    fn of(s: Option<&str>) -> ChartAggregate {
+        match s {
+            Some("mean" | "avg" | "average") => ChartAggregate::Mean,
+            Some("count") => ChartAggregate::Count,
+            Some("min") => ChartAggregate::Min,
+            Some("max") => ChartAggregate::Max,
+            _ => ChartAggregate::Sum,
+        }
+    }
+}
+
+/// The `chart` layout: one series built from a category (`x`) and a numeric
+/// property (`y`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ChartLayout {
+    pub chart_type: ChartType,
+    /// `x`: the property whose values label the points. Absent means the
+    /// view's `groupBy` property, or the first column.
+    pub x: Option<String>,
+    /// `y`: the numeric property to plot. Absent means the first numeric
+    /// column, or a count of rows when there is none.
+    pub y: Option<String>,
+    /// `aggregate`: how rows that share an x value combine. Absent is `sum`.
+    pub aggregate: ChartAggregate,
+}
+
+impl ChartLayout {
+    pub fn of(view: &View) -> ChartLayout {
+        ChartLayout {
+            chart_type: ChartType::of(str_key(view, "chartType")),
+            x: property_key(view, "x"),
+            y: property_key(view, "y"),
+            aggregate: ChartAggregate::of(str_key(view, "aggregate")),
+        }
     }
 }
 
@@ -522,6 +657,42 @@ pub fn set_image_fit(view: &mut View, fit: ImageFit) {
     }
 }
 
+/// `chartType`. Bar is the default and its key is absent.
+pub fn set_chart_type(view: &mut View, kind: ChartType) {
+    match kind {
+        ChartType::Bar => drop_key(view, "chartType"),
+        other => set_str(view, "chartType", other.key()),
+    }
+}
+
+/// `x`: the category property, written qualified like the image picker.
+/// `None` drops the key, which lets the view fall back to `groupBy` or its
+/// first column.
+pub fn set_chart_x(view: &mut View, property: Option<&str>) {
+    match property {
+        None => drop_key(view, "x"),
+        Some(id) => set_str(view, "x", &qualify(id)),
+    }
+}
+
+/// `y`: the numeric property, written qualified like the image picker.
+/// `None` drops the key, which lets the view pick its first numeric column or
+/// count rows.
+pub fn set_chart_y(view: &mut View, property: Option<&str>) {
+    match property {
+        None => drop_key(view, "y"),
+        Some(id) => set_str(view, "y", &qualify(id)),
+    }
+}
+
+/// `aggregate`. Sum is the default and its key is absent.
+pub fn set_chart_aggregate(view: &mut View, aggregate: ChartAggregate) {
+    match aggregate {
+        ChartAggregate::Sum => drop_key(view, "aggregate"),
+        other => set_str(view, "aggregate", other.key()),
+    }
+}
+
 /// `markers`. Every value is written, the default `bullet` included: unlike
 /// the other dropdowns it has no empty value to fall back to.
 pub fn set_markers(view: &mut View, markers: Markers) {
@@ -799,7 +970,12 @@ fn number_key(view: &View, key: &str) -> Option<f64> {
 /// `image` is a property id, and an empty string is no image rather than a
 /// property with no name.
 fn image_key(view: &View) -> Option<String> {
-    str_key(view, "image")
+    property_key(view, "image")
+}
+
+/// A property id a layout reads, with an empty string treated as absent.
+fn property_key(view: &View, key: &str) -> Option<String> {
+    str_key(view, key)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
 }
@@ -1043,8 +1219,83 @@ mod tests {
         assert_eq!(kind_label("kanban"), Some("Kanban"));
         assert_eq!(kind_icon("kanban"), Some("kanban-square"));
         assert_eq!(kind_icon("cards"), Some("layout-grid"));
+        assert_eq!(kind_label("chart"), Some("Chart"));
+        assert_eq!(kind_icon("chart"), Some("chart-column"));
         assert_eq!(kind_label("map"), None);
-        assert_eq!(LAYOUTS.len(), 4);
+        assert_eq!(LAYOUTS.len(), 5);
+    }
+
+    #[test]
+    fn a_chart_with_no_keys_is_a_bar_chart_counting_by_its_first_column() {
+        let v = view_of("views:\n  - type: chart\n    name: V\n");
+        let Layout::Chart(chart) = Layout::of(&v) else {
+            panic!("chart");
+        };
+        assert_eq!(chart, ChartLayout::default());
+        assert_eq!(chart.chart_type, ChartType::Bar);
+        assert_eq!(chart.x, None);
+        assert_eq!(chart.y, None);
+        assert_eq!(chart.aggregate, ChartAggregate::Sum);
+    }
+
+    #[test]
+    fn the_chart_keys_are_read_off_the_views_own_map() {
+        let v = view_of(
+            "views:\n  - type: chart\n    name: V\n    chartType: line\n    x: status\n    y: rating\n    aggregate: mean\n",
+        );
+        let Layout::Chart(chart) = Layout::of(&v) else {
+            panic!("chart");
+        };
+        assert_eq!(chart.chart_type, ChartType::Line);
+        assert_eq!(chart.x.as_deref(), Some("status"));
+        assert_eq!(chart.y.as_deref(), Some("rating"));
+        assert_eq!(chart.aggregate, ChartAggregate::Mean);
+    }
+
+    #[test]
+    fn chart_setters_write_defaults_away_and_qualify_property_ids() {
+        let mut v = view_of("views:\n  - type: chart\n    name: V\n");
+        set_chart_type(&mut v, ChartType::Pie);
+        assert_eq!(
+            v.preserved.get("chartType").and_then(Value::as_str),
+            Some("pie")
+        );
+        set_chart_x(&mut v, Some("status"));
+        set_chart_y(&mut v, Some("formula.total"));
+        assert_eq!(
+            v.preserved.get("x").and_then(Value::as_str),
+            Some("note.status")
+        );
+        assert_eq!(
+            v.preserved.get("y").and_then(Value::as_str),
+            Some("formula.total")
+        );
+        set_chart_aggregate(&mut v, ChartAggregate::Max);
+        assert_eq!(
+            v.preserved.get("aggregate").and_then(Value::as_str),
+            Some("max")
+        );
+        set_chart_type(&mut v, ChartType::Bar);
+        set_chart_aggregate(&mut v, ChartAggregate::Sum);
+        set_chart_x(&mut v, None);
+        set_chart_y(&mut v, None);
+        for key in ["chartType", "aggregate", "x", "y"] {
+            assert!(!v.preserved.contains_key(key), "{key}");
+        }
+    }
+
+    #[test]
+    fn chart_aggregate_aliases_are_read_as_mean() {
+        for alias in ["mean", "avg", "average"] {
+            let v = view_of(&format!(
+                "views:\n  - type: chart\n    name: V\n    aggregate: {alias}\n"
+            ));
+            assert_eq!(
+                ChartLayout::of(&v).aggregate,
+                ChartAggregate::Mean,
+                "{alias}"
+            );
+        }
     }
 
     /// `order` says `status`, `columnSize` says `note.status`, and a drag on

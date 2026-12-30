@@ -797,12 +797,12 @@ fn a_numeric_group_key_renders_the_way_a_cell_does() {
 
 /// Observed on `BrokenView.base`: `type: nonsense` shows
 /// "Unknown view type: nonsense" and no rows, and the file still parses. The
-/// four registered types — `table`, `cards`, `list`, `kanban` — all draw the
-/// same rows, so only a fifth stops here.
+/// registered types — `table`, `cards`, `list`, `kanban`, and painit's
+/// `chart` — all draw the same rows, so only an unknown type stops here.
 #[test]
 fn an_unregistered_view_type_draws_no_rows() {
     let rows = vec![note("Scoria", &[], &[])];
-    for kind in ["table", "cards", "list", "kanban"] {
+    for kind in ["table", "cards", "list", "kanban", "chart"] {
         let yaml =
             format!("views:\n  - type: {kind}\n    name: Odd\n    order:\n      - file.name\n");
         let table = table::build(&base(&yaml), 0, &env(rows.clone()));

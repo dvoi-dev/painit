@@ -1,8 +1,9 @@
 # Bases
 
 A `.base` file is a database-style view over the notes in a vault. The file
-itself is YAML; the Bases tab renders it as a table, cards, a list, or a
-kanban board and lets you edit note properties in place.
+itself is YAML; the Bases tab renders it as a table, cards, a list, a kanban
+board, or a chart and lets you edit note properties in place in the editable
+layouts.
 
 Create a `.base` file in your vault (for example `Books.base`) and open it from
 the Files pane. Every view in the file is a tab at the top of the Bases tab;
@@ -93,6 +94,8 @@ column's summary row can show.
 - **`list`** – `markers`, `separator`, and the indent-properties toggle.
 - **`kanban`** – `columnWidth`, `image`, `imageFit`, and
   `imageAspectRatio`; cards are grouped by a property.
+- **`chart`** – `chartType` (`bar`, `line`, or `pie`), `x`, `y`, and
+  `aggregate` (`sum`, `mean`, `count`, `min`, or `max`).
 
 A view can also set `order`, `sort`, `groupBy`, and `limit`:
 
@@ -108,6 +111,33 @@ views:
       - property: file.name
         direction: ASC
 ```
+
+## Chart views
+
+A chart view plots one numeric property (`y`) over a category (`x`):
+
+```yaml
+views:
+  - type: chart
+    name: Ratings by status
+    chartType: bar
+    x: status
+    y: rating
+    aggregate: mean
+```
+
+`chartType` defaults to `bar`; `line` and `pie` draw the same points in those
+shapes. `x` defaults to the view's `groupBy` property, then its first column.
+`y` defaults to the first numeric column other than `x`; when the view has no
+numeric column it counts the rows in each category. `aggregate` defaults to
+`sum` and combines the rows that share an `x` value; rows without a finite
+number for `y` are skipped. `sort`, `limit`, and filters apply to the rows
+before they are folded into points, so the chart shows the same result set as
+the table view.
+
+Charts are read-only: clicking a point does not edit a note. The other
+layouts' keys are left in the file when a view's `type` changes, and the chart
+keys are preserved the same way.
 
 ## Editing
 

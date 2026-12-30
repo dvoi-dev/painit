@@ -12,6 +12,7 @@
 #![allow(clippy::panic, reason = "Test assertions fail by panicking.")]
 
 mod cell;
+mod chart;
 mod core_eval;
 mod file_funcs;
 mod globals;

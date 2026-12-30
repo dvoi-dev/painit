@@ -45,10 +45,10 @@ use crate::bases::value::{FileData, TooLarge, Value, weigh};
 /// `lucide-list`) and `kanban` (Kanban, `lucide-kanban-square`). Anything else
 /// is [`Table::unknown_kind`].
 ///
-/// All four draw the same rows and columns — only the layout differs — so
-/// [`build`] resolves a view of any of them and leaves the drawing to the
-/// view. `map` is **not** one of them in 1.14.5.
-pub const VIEW_KINDS: &[&str] = &["table", "cards", "list", "kanban"];
+/// `chart` is painit's own layout. All of them draw the same rows and columns
+/// — only the layout differs — so [`build`] resolves a view of any of them and
+/// leaves the drawing to the view. `map` is **not** one of them in 1.14.5.
+pub const VIEW_KINDS: &[&str] = &["table", "cards", "list", "kanban", "chart"];
 
 /// Where a column's values come from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -359,10 +359,52 @@ pub fn passes(filters: Option<&Filter>, ctx: &dyn Context) -> bool {
 /// writes. A view with no `order` key shows `file.name` alone (see
 /// [`implied_columns`]).
 pub fn columns(base: &Base, view: &View, rows: &[Arc<FileData>]) -> Vec<Column> {
-    match &view.order {
+    let chart = match crate::bases::layout::Layout::of(view) {
+        crate::bases::layout::Layout::Chart(chart) => Some(chart),
+        _ => None,
+    };
+    let mut columns: Vec<Column> = match &view.order {
         Some(order) => order.iter().map(|id| column(base, id)).collect(),
-        None => implied_columns(base, rows),
+        None => match &chart {
+            Some(chart) if !chart_ids(chart, view).is_empty() => chart_ids(chart, view)
+                .into_iter()
+                .map(|id| column(base, &id))
+                .collect(),
+            _ => implied_columns(base, rows),
+        },
+    };
+    // A chart reads its x and y values by column id, so they must be present
+    // even when `order` names a different set of columns.
+    if let Some(chart) = &chart {
+        for id in chart_ids(chart, view) {
+            if !columns
+                .iter()
+                .any(|column| crate::bases::layout::same_property(&column.id, &id))
+            {
+                columns.push(column(base, &id));
+            }
+        }
     }
+    columns
+}
+
+/// The distinct property ids a chart layout reads, x first. With no `x`, the
+/// view's `groupBy` property is the category column.
+fn chart_ids(chart: &crate::bases::layout::ChartLayout, view: &View) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    let x = chart
+        .x
+        .as_deref()
+        .or_else(|| view.group_by.as_ref().map(|group| group.property.as_str()));
+    for id in [x, chart.y.as_deref()].into_iter().flatten() {
+        if !ids
+            .iter()
+            .any(|seen| crate::bases::layout::same_property(seen, id))
+        {
+            ids.push(id.to_string());
+        }
+    }
+    ids
 }
 
 // ---------------------------------------------------------------------------

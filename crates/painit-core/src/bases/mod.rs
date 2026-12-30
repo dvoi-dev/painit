@@ -59,6 +59,7 @@
 
 pub mod base;
 pub mod cell;
+pub mod chart;
 pub mod context;
 pub mod csv;
 pub mod eval;
@@ -81,13 +82,14 @@ pub use base::{
     PropertyConfig, Sort, View, written_id,
 };
 pub use cell::{Cell, CellKind};
+pub use chart::{ChartPoint, ChartSeries, series as chart_series};
 pub use context::{Context, SimpleContext};
 pub use csv::table_csv;
 pub use eval::{EvalError, EvalResult, Evaluator, Scope, eval, eval_str, matches_filter};
 pub use expr::{BinaryOp, Expr, Literal, ParseError, parse, parse_node};
 pub use layout::{
-    CardsLayout, ImageFit, KanbanLayout, Layout, ListLayout, Markers, RowHeight, TableLayout,
-    Toggle,
+    CardsLayout, ChartAggregate, ChartLayout, ChartType, ImageFit, KanbanLayout, Layout,
+    ListLayout, Markers, RowHeight, TableLayout, Toggle,
 };
 pub use rule::{
     Operator, PropertyKind, Rule, RuleValue, ValueKind, new_rule, operators_for, parse_rule,

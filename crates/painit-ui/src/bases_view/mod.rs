@@ -31,10 +31,11 @@ use indexmap::IndexMap;
 use painit_core::bases::context::lookup_property;
 use painit_core::bases::undo::{CellHistory, NoteChange, Step, revert};
 use painit_core::bases::{
-    Base, Bounds, CardsLayout, CellAt, CellKind, CellRange, CellWrite, Column, ColumnSource,
-    CopiedCell, DateValue, Env, FileData, ImageFit, KanbanLayout, Layout, LinkValue, ListLayout,
-    Markers, PasteTarget, PropertyValue as SelectionValue, Row, Selection, Table, Value, build,
-    by_row, copied_value, copy_text, delete_plan, encode_tsv, parse_text, paste_plan, text_cells,
+    Base, Bounds, CardsLayout, CellAt, CellKind, CellRange, CellWrite, ChartLayout, ChartSeries,
+    Column, ColumnSource, CopiedCell, DateValue, Env, FileData, ImageFit, KanbanLayout, Layout,
+    LinkValue, ListLayout, Markers, PasteTarget, PropertyValue as SelectionValue, Row, Selection,
+    Table, Value, build, by_row, chart_series, copied_value, copy_text, delete_plan, encode_tsv,
+    parse_text, paste_plan, text_cells,
 };
 use painit_core::composer::properties::{
     self as properties, Change, Value as PropertyValue, apply, note_properties, plan,
@@ -48,6 +49,7 @@ use painit_core::settings::TypesConfig;
 use crate::text_area::{InputMode, TextArea, TextAreaColors, TextAreaEvent};
 use crate::theme::{FONT_UI_SMALL, RADIUS_M, RADIUS_S, ROW_HEIGHT, Theme};
 
+mod chart;
 pub(crate) mod scan;
 mod table;
 #[cfg(test)]
@@ -229,6 +231,8 @@ pub struct BasesView {
     kanban_states: Vec<ListState>,
     /// The measured width of the cards layout.
     cards_width: Pixels,
+    /// The points the chart layout draws, rebuilt with the table.
+    chart: Option<ChartSeries>,
 }
 
 impl EventEmitter<BasesEvent> for BasesView {}
@@ -321,6 +325,7 @@ impl BasesView {
             list_state: new_list_state(),
             kanban_states: Vec::new(),
             cards_width: px(0.0),
+            chart: None,
         };
         cx.spawn(async move |this, cx| {
             loop {
@@ -565,6 +570,7 @@ impl BasesView {
     /// Lays the table out as the entries of the virtualised lists.
     fn sync_lists(&mut self) {
         let Some(table) = self.table.as_ref() else {
+            self.chart = None;
             return;
         };
         match &self.layout {
@@ -585,7 +591,21 @@ impl BasesView {
                     fit_list(state, rows.len());
                 }
             }
-            Layout::Table(_) | Layout::Unknown(_) => {}
+            Layout::Chart(layout) => {
+                let group_by = self
+                    .base
+                    .views
+                    .get(self.view_ix)
+                    .and_then(|view| view.group_by.as_ref());
+                let series = self
+                    .table
+                    .as_ref()
+                    .map(|table| chart_series(table, group_by, layout));
+                self.chart = series;
+            }
+            Layout::Table(_) | Layout::Unknown(_) => {
+                self.chart = None;
+            }
         }
     }
 
@@ -604,6 +624,7 @@ impl BasesView {
         self.list_state = new_list_state();
         self.kanban_states.clear();
         self.table_scroll = UniformListScrollHandle::new();
+        self.chart = None;
         self.rebuild_table(cx);
         self.layout = self
             .base
@@ -1910,6 +1931,7 @@ impl Render for BasesView {
                 Layout::Cards(_) => self.render_cards(cx),
                 Layout::List(_) => self.render_items("bases-list", cx).into_any_element(),
                 Layout::Kanban(layout) => self.render_kanban(table, &layout, cx),
+                Layout::Chart(layout) => self.render_chart(&layout),
                 Layout::Table(_) | Layout::Unknown(_) => self.render_table(table, cx),
             },
             None => div()
