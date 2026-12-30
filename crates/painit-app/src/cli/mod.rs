@@ -14,3 +14,13 @@ pub(crate) mod mcp;
 pub(crate) mod target;
 pub(crate) mod uri;
 pub(crate) mod vault_archive;
+
+use std::io::Write as _;
+
+/// Writes `text` to standard output and flushes it.
+pub(crate) fn write_stdout(text: &str) -> anyhow::Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    stdout.write_all(text.as_bytes())?;
+    stdout.flush()?;
+    Ok(())
+}

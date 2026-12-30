@@ -12,13 +12,13 @@
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use painit_ui::agent::{AgentRequest, AgentResponse};
 use serde_json::{Map, Value as JsonValue, json};
 
 use super::target;
+use super::write_stdout;
 
 /// Where a query should go: an explicit vault path, a folder name, or the most
 /// recently touched live window when neither is given.
@@ -830,13 +830,6 @@ fn render_human(kind: &QueryKind, result: &JsonValue) -> String {
         }
     }
     out
-}
-
-fn write_stdout(text: &str) -> anyhow::Result<()> {
-    let mut stdout = std::io::stdout().lock();
-    stdout.write_all(text.as_bytes())?;
-    stdout.flush()?;
-    Ok(())
 }
 
 pub(crate) fn usage() -> String {

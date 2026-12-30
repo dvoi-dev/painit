@@ -5,12 +5,11 @@
 //! window: they read the vault folder directly.
 
 use std::ffi::OsString;
-use std::io::Write as _;
 use std::path::PathBuf;
 
 use anyhow::Context as _;
 
-use super::target;
+use super::{target, write_stdout};
 
 /// Runs `backup`, `restore`, or `export-html`.
 ///
@@ -225,13 +224,6 @@ fn export_usage() -> String {
      \u{20} --vault <folder>  Vault folder (default: PAINIT_VAULT, else the current folder)\n\
      \u{20} -h, --help        Print this help\n"
         .to_owned()
-}
-
-fn write_stdout(text: &str) -> anyhow::Result<()> {
-    let mut stdout = std::io::stdout().lock();
-    stdout.write_all(text.as_bytes())?;
-    stdout.flush()?;
-    Ok(())
 }
 
 #[cfg(test)]

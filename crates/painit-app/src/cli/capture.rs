@@ -7,10 +7,9 @@
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::io::Write as _;
 use std::path::Path;
 
-use super::{target, uri};
+use super::{target, uri, write_stdout};
 
 /// What [`rewrite`] decided for the command line.
 #[derive(Debug)]
@@ -48,7 +47,7 @@ pub(crate) fn rewrite(args: &[OsString]) -> Result<CaptureArgs, String> {
             continue;
         }
         if !literal && (value == "-h" || value == "--help") {
-            write_stdout(&usage())?;
+            write_stdout(&usage()).map_err(|error| error.to_string())?;
             return Ok(CaptureArgs::Done);
         }
         if !literal && let Some(inline) = value.strip_prefix("--vault=") {
@@ -123,14 +122,6 @@ fn usage() -> String {
          \u{20} -h, --help            print this help\n",
         env!("PAINIT_VERSION")
     )
-}
-
-fn write_stdout(text: &str) -> Result<(), String> {
-    let mut stdout = std::io::stdout().lock();
-    stdout
-        .write_all(text.as_bytes())
-        .map_err(|error| error.to_string())?;
-    stdout.flush().map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

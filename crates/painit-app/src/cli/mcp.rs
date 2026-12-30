@@ -12,6 +12,7 @@ use painit_ui::agent::{AgentRequest, AgentResponse};
 use serde_json::{Map, Value as JsonValue, json};
 
 use super::agent::VaultTarget;
+use super::write_stdout;
 
 const DEFAULT_PROTOCOL_VERSION: &str = "2025-06-18";
 const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -91,13 +92,6 @@ fn usage() -> String {
          accept `dry_run: true` to preview. Calls fail with an error when painit is not running.\n",
         env!("PAINIT_VERSION")
     )
-}
-
-fn write_stdout(text: &str) -> anyhow::Result<()> {
-    let mut stdout = std::io::stdout().lock();
-    stdout.write_all(text.as_bytes())?;
-    stdout.flush()?;
-    Ok(())
 }
 
 fn handle_line(line: &str, target: &VaultTarget) -> Option<JsonValue> {

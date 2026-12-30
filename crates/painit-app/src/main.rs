@@ -20,7 +20,7 @@ mod backend;
 mod cli;
 
 use backend::{DesktopBackend, global_plugin_root};
-use cli::{args, target, uri};
+use cli::{args, target, uri, write_stdout};
 
 fn main() -> ExitCode {
     init_tracing();
@@ -243,13 +243,6 @@ fn vault_name(vault: &std::path::Path) -> String {
     vault
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-}
-
-fn write_stdout(text: &str) -> anyhow::Result<()> {
-    let mut stdout = std::io::stdout().lock();
-    stdout.write_all(text.as_bytes())?;
-    stdout.flush()?;
-    Ok(())
 }
 
 fn build_backend() -> anyhow::Result<(PathBuf, Arc<dyn UiBackend>)> {
