@@ -19,8 +19,9 @@ use painit_core::settings::{
 };
 use painit_core::spellcheck::{DictionaryFiles, DictionaryInfo};
 use painit_core::{
-    CapabilitySet, CommandId, ContentDigest, IndexCacheSnapshot, NoteContent, NoteFileMetadata,
-    NotePath, PluginId, ScannedNote, UiEvent, UiPanel, VaultChangeBatch, VaultError,
+    CapabilitySet, CommandId, ContentDigest, IndexCacheSnapshot, Keychain, NoteContent,
+    NoteFileMetadata, NotePath, PluginId, ScannedNote, UiEvent, UiPanel, VaultChangeBatch,
+    VaultError,
 };
 use thiserror::Error;
 
@@ -62,6 +63,8 @@ pub struct VaultSettings {
     pub switcher: Option<SwitcherConfig>,
     /// `types.json`, or `None` when the file is absent.
     pub types: Option<painit_core::settings::TypesConfig>,
+    /// `callouts.json`, or `None` when the file is absent.
+    pub callouts: Option<painit_core::settings::CalloutConfig>,
     /// Non-fatal configuration diagnostics, one per unreadable document.
     pub diagnostics: Vec<String>,
 }
@@ -195,6 +198,12 @@ impl VaultSettings {
         self.switcher
             .clone()
             .unwrap_or_else(SwitcherConfig::defaults)
+    }
+
+    /// The Callout Studio configuration, or defaults when the file is absent.
+    #[must_use]
+    pub fn callouts(&self) -> painit_core::settings::CalloutConfig {
+        self.callouts.clone().unwrap_or_default()
     }
 
     /// The persisted per-pane UI state, empty when the file is absent.
@@ -927,6 +936,28 @@ pub trait UiBackend: Send + Sync + 'static {
         _root: &Path,
         _settings: &VaultSettings,
     ) -> Result<(), BackendError> {
+        Ok(())
+    }
+
+    /// Loads the keychain of the vault at `root`.
+    ///
+    /// The default returns an empty keychain so headless test backends and
+    /// read-only compositions keep working without a keychain.
+    fn load_keychain(&self, _root: &Path) -> Keychain {
+        Keychain::default()
+    }
+
+    /// Persists the keychain of the vault at `root`.
+    ///
+    /// The keychain never lives inside the vault, so implementations write it
+    /// to the application configuration directory. The default accepts the
+    /// write without persisting anything.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the keychain cannot be rendered or
+    /// replaced.
+    fn save_keychain(&self, _root: &Path, _keychain: &Keychain) -> Result<(), BackendError> {
         Ok(())
     }
 

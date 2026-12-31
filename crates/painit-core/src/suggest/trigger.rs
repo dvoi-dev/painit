@@ -16,6 +16,8 @@ pub enum Kind {
     Embed,
     /// `#` at the start of a word.
     Tag,
+    /// `[!` — a callout type or metadata word.
+    Callout,
 }
 
 impl Kind {
@@ -59,7 +61,26 @@ pub struct Triggered<'a> {
 #[must_use]
 pub fn trigger(line: &str, col: usize) -> Option<Triggered<'_>> {
     let col = col.min(line.len());
-    link(line, col).or_else(|| tag(line, col))
+    link(line, col)
+        .or_else(|| callout(line, col))
+        .or_else(|| tag(line, col))
+}
+
+/// Returns the last `[!` before the cursor with nothing closing it in between.
+fn callout(line: &str, col: usize) -> Option<Triggered<'_>> {
+    let before = line.get(..col)?;
+    let open = before.rfind("[!")?;
+    let query = before.get(open.saturating_add(2)..)?;
+    if query.contains(']') || query.contains('[') {
+        return None;
+    }
+    Some(Triggered {
+        kind: Kind::Callout,
+        range: open..col,
+        query_range: open.saturating_add(2)..col,
+        query,
+        after: line.get(col..)?,
+    })
 }
 
 /// Returns the last `[[` before the cursor with nothing closing it in between.
@@ -225,6 +246,23 @@ mod tests {
         assert_eq!(at_end(""), None);
         assert_eq!(at_end("plain words"), None);
         assert_eq!(at_end("a - b"), None);
+    }
+
+    #[test]
+    fn callout_markers_trigger_with_types_and_metadata() {
+        assert_eq!(at_end("[!"), Some((Kind::Callout, "[!", "")));
+        assert_eq!(at_end("> [!ti"), Some((Kind::Callout, "[!ti", "ti")));
+        assert_eq!(at_end("## [!exa"), Some((Kind::Callout, "[!exa", "exa")));
+        assert_eq!(
+            at_end("Text [!note|pi"),
+            Some((Kind::Callout, "[!note|pi", "note|pi"))
+        );
+        assert_eq!(at_end("[!note]"), None);
+        // A link query still wins when both are on the line.
+        assert_eq!(
+            at_end("[[Alpha #x [!no"),
+            Some((Kind::Callout, "[!no", "no"))
+        );
     }
 
     #[test]

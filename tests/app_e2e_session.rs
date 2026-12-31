@@ -178,6 +178,7 @@ impl UiBackend for TestBackend {
                 command_palette: config.command_palette,
                 switcher: config.switcher,
                 types: config.types,
+                callouts: config.callouts,
                 diagnostics: config.diagnostics,
             },
             Err(error) => VaultSettings {
@@ -208,6 +209,7 @@ impl UiBackend for TestBackend {
             command_palette: settings.command_palette.clone(),
             switcher: settings.switcher.clone(),
             types: settings.types.clone(),
+            callouts: settings.callouts.clone(),
             diagnostics: Vec::new(),
         };
         painit_platform::write_vault_config(root, &config).map_err(|error| platform_error(&error))

@@ -1303,10 +1303,15 @@ impl WorkspaceView {
         let colors = TextAreaColors::from_theme(&self.theme);
         self.editor
             .update(cx, |area, cx| area.set_colors(colors, cx));
+        let callouts = self.session.callout_registry();
+        self.editor.update(cx, |area, cx| {
+            area.set_callouts(std::sync::Arc::clone(&callouts), cx);
+        });
         let theme = self.theme;
         self.page_preview_editor.update(cx, |area, cx| {
             area.set_colors(colors, cx);
             area.set_theme(theme, cx);
+            area.set_callouts(callouts, cx);
         });
         let input_colors = single_line_input_colors(&self.theme);
         for input in [

@@ -31,6 +31,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use gpui::{AnyElement, IntoElement, ParentElement, Pixels, SharedString, Styled, Window, div, px};
+use painit_core::callouts::CalloutRegistry;
 use painit_core::strip_markdown_extension;
 
 use crate::editor_lines::{Lines, Splice};
@@ -559,6 +560,7 @@ impl Widget {
 
     /// The widget as a GPUI element, at the width its row gives it.
     #[must_use]
+    #[cfg(test)]
     pub(crate) fn element(
         &self,
         theme: &Theme,
@@ -566,6 +568,25 @@ impl Widget {
         embed: Option<&Rc<dyn EmbedResolver>>,
         on_hover: Option<&LinkHoverHandler>,
         table_scroll: Option<&gpui::ScrollHandle>,
+    ) -> AnyElement {
+        self.element_with_callouts(theme, font_size, embed, on_hover, table_scroll, None)
+    }
+
+    /// The widget as a GPUI element, rendering callouts with `callouts` when
+    /// the vault provides custom definitions.
+    #[must_use]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the widget element threads theme, font, embeds, hover, scroll and callouts from the editor"
+    )]
+    pub(crate) fn element_with_callouts(
+        &self,
+        theme: &Theme,
+        font_size: f32,
+        embed: Option<&Rc<dyn EmbedResolver>>,
+        on_hover: Option<&LinkHoverHandler>,
+        table_scroll: Option<&gpui::ScrollHandle>,
+        callouts: Option<&Arc<CalloutRegistry>>,
     ) -> AnyElement {
         let scale = font_size / FONT_TEXT;
         match self.kind {
@@ -584,7 +605,7 @@ impl Widget {
                 Err(error) => widget_error(&error.message, theme, font_size),
             },
             WidgetKind::Table | WidgetKind::Callout | WidgetKind::Media => {
-                let parsed = parsed_source(&self.source);
+                let parsed = parsed_source_with(&self.source, callouts);
                 if self.kind == WidgetKind::Table
                     && let Some((row, col, text)) =
                         self.active_table_cell().and_then(|(row, col, range)| {
@@ -689,25 +710,34 @@ pub(crate) fn layout(
 }
 
 fn parsed_source(source: &str) -> ParsedMarkdown {
-    static CACHE: OnceLock<Mutex<HashMap<String, ParsedMarkdown>>> = OnceLock::new();
+    parsed_source_with(source, None)
+}
+
+fn parsed_source_with(source: &str, callouts: Option<&Arc<CalloutRegistry>>) -> ParsedMarkdown {
+    static CACHE: OnceLock<Mutex<HashMap<(String, usize), ParsedMarkdown>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let registry_id = callouts.map_or(0, |registry| Arc::as_ptr(registry) as usize);
+    let key = (source.to_owned(), registry_id);
     let cached = {
         let guard = cache
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.get(source).cloned()
+        guard.get(&key).cloned()
     };
     if let Some(parsed) = cached {
         return parsed;
     }
-    let parsed = preview::parse_markdown(source);
+    let parsed = callouts.map_or_else(
+        || preview::parse_markdown(source),
+        |registry| preview::parse_markdown_with_callouts(source, Arc::clone(registry)),
+    );
     let mut cache = cache
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if cache.len() >= PARSE_CACHE_LIMIT {
         cache.clear();
     }
-    cache.insert(source.to_owned(), parsed.clone());
+    cache.insert(key, parsed.clone());
     parsed
 }
 
@@ -1184,6 +1214,20 @@ fn cell_tokens(
                 start_space: true,
                 end_space: true,
             }),
+            InlineSpan::Callout {
+                type_name, text, ..
+            } => {
+                let label = if text.is_empty() {
+                    painit_core::markdown::callout_default_title(type_name)
+                } else {
+                    text.clone()
+                };
+                tokens.push(cell_atomic(
+                    text_width(&label, font, font_size * render::TAG_TEXT_SCALE, window)
+                        + both_sides(render::TAG_PAD_X + render::TAG_BORDER),
+                    line_height + both_sides(render::TAG_PAD_Y + render::TAG_BORDER),
+                ));
+            }
             InlineSpan::FootnoteRef { number, .. } => {
                 let label = format!("[{number}]");
                 tokens.push(cell_atomic(

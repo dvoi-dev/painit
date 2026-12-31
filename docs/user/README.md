@@ -30,7 +30,7 @@ decisions, see the [documentation hub](../README.md) and [ADR-0005](../adr/0005-
 | [Canvas](canvas.md) | `.canvas` files, cards, connections, groups, and canvas gestures |
 | [Bases](bases.md) | `.base` files, views, filters, formulas, and editing properties |
 | [PDF](pdf.md) | The PDF viewer, annotations, page embeds, zooming, and the outline |
-| [Plugins](plugins.md) | Plugin discovery, declarative themes/keymaps/snippets, Wasm plugins, capabilities, and plugin settings |
+| [Plugins](plugins.md) | Plugin discovery, declarative themes/keymaps/snippets, Wasm plugins, capabilities, keychain secrets, and plugin settings |
 | [Slides](slides.md) | Presenting a note as slides, controls, and shortcuts |
 | [File recovery](file-recovery.md) | Local history snapshots: settings, opening, previewing, restoring, and deleting |
 | [Git manager](git.md) | The default-on Git core plugin: repository status, committing changes, per-note version history, diffs, and restoring a version |

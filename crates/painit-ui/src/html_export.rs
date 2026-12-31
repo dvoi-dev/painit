@@ -49,6 +49,8 @@ th, td { border: 1px solid #d0d7de; padding: 0.4rem 0.6rem; }
 mark { padding: 0 0.15em; border-radius: 3px; }
 .callout { border-left: 4px solid #0969da; padding: 0.2rem 1rem; margin: 1rem 0; }
 .callout-title { font-weight: 600; }
+.callout-heading { border-left: 4px solid #0969da; padding: 0.1rem 0.8rem; }
+.callout-inline { border: 1px solid #0969da; border-radius: 999px; padding: 0.05em 0.5em; color: #0969da; font-size: 0.9em; }
 .footnotes { margin-top: 2rem; font-size: 0.9em; }
 .missing-attachment { color: #9a6700; }
 @media (prefers-color-scheme: dark) {
@@ -59,6 +61,8 @@ mark { padding: 0 0.15em; border-radius: 3px; }
   th, td { border-color: #30363d; }
   .tag, .wikilink, .embed, .block-ref { color: #8b949e; }
   .callout { border-color: #58a6ff; }
+  .callout-heading { border-color: #58a6ff; }
+  .callout-inline { border-color: #58a6ff; color: #58a6ff; }
 }
 "#;
 
@@ -214,6 +218,34 @@ fn render_blocks(
                 render_inlines(out, inlines, resolve);
                 let _ = writeln!(out, "</h{level}>");
             }
+            MarkdownBlock::CalloutHeading {
+                level,
+                type_name,
+                metadata,
+                title,
+            } => {
+                let level = (*level).clamp(1, 6);
+                let kind = sanitize_class(type_name);
+                let _ = write!(
+                    out,
+                    "<h{level} class=\"callout-heading callout-{kind}\" data-callout=\""
+                );
+                escape_into(out, type_name);
+                if let Some(metadata) = metadata.first() {
+                    out.push_str("\" data-callout-metadata=\"");
+                    escape_into(out, metadata);
+                }
+                out.push_str("\">");
+                if title.is_empty() {
+                    escape_into(
+                        out,
+                        &painit_core::markdown::callout_default_title(type_name),
+                    );
+                } else {
+                    render_inlines(out, title, resolve);
+                }
+                let _ = writeln!(out, "</h{level}>");
+            }
             MarkdownBlock::CodeBlock { language, lines } => {
                 out.push_str("<pre><code");
                 if let Some(language) = language
@@ -246,6 +278,11 @@ fn render_blocks(
                 } else {
                     format!("callout callout-{kind}")
                 };
+                let title = if title.is_empty() {
+                    painit_core::markdown::callout_default_title(type_name)
+                } else {
+                    title.clone()
+                };
                 if let Some(fold) = fold {
                     let open = if *fold == CalloutFold::Expanded {
                         " open"
@@ -253,13 +290,13 @@ fn render_blocks(
                         ""
                     };
                     let _ = write!(out, "<details class=\"{class}\"{open}><summary>");
-                    escape_into(out, title);
+                    escape_into(out, &title);
                     out.push_str("</summary>\n");
                     render_blocks(out, blocks, resolve);
                     out.push_str("</details>\n");
                 } else {
                     let _ = write!(out, "<div class=\"{class}\"><div class=\"callout-title\">");
-                    escape_into(out, title);
+                    escape_into(out, &title);
                     out.push_str("</div>\n");
                     render_blocks(out, blocks, resolve);
                     out.push_str("</div>\n");
@@ -580,6 +617,32 @@ fn render_inlines(
                 }
             }
             InlineSpan::LineBreak => out.push_str("<br>"),
+            InlineSpan::Callout {
+                type_name,
+                metadata,
+                text,
+            } => {
+                let kind = sanitize_class(type_name);
+                let _ = write!(
+                    out,
+                    "<span class=\"callout-inline callout-{kind}\" data-callout=\""
+                );
+                escape_into(out, type_name);
+                if let Some(metadata) = metadata.first() {
+                    out.push_str("\" data-callout-metadata=\"");
+                    escape_into(out, metadata);
+                }
+                out.push_str("\">");
+                if text.is_empty() {
+                    escape_into(
+                        out,
+                        &painit_core::markdown::callout_default_title(type_name),
+                    );
+                } else {
+                    escape_into(out, text);
+                }
+                out.push_str("</span>");
+            }
         }
     }
 }

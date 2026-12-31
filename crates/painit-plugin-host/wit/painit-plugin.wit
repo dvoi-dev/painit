@@ -40,6 +40,10 @@ interface host {
   /// JSON. Returns `0` on success.
   save-data: func(json: string) -> u32;
 
+  /// Read one secret from the vault keychain by name, or none when the user
+  /// did not add a secret with that name. Requires `secrets:read`.
+  read-secret: func(name: string) -> option<string>;
+
   /// Show a short status notice in the host window.
   notice: func(message: string);
 }

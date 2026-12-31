@@ -94,6 +94,44 @@ pub fn insert(
     match triggered.kind {
         Kind::Tag => tag(triggered, item, accept),
         Kind::Link | Kind::Embed => link(triggered, item, accept, vault, opts),
+        Kind::Callout => callout(triggered, item, accept),
+    }
+}
+
+/// A callout marker is written closed; accepting inside an existing `]`
+/// replaces it instead of doubling it.
+fn callout(triggered: &Triggered<'_>, item: &Item, accept: Accept) -> Insertion {
+    let (type_name, metadata) = if let Item::Callout {
+        type_name,
+        metadata,
+    } = item
+    {
+        (type_name.clone(), metadata.clone())
+    } else {
+        let (type_part, word) = triggered
+            .query
+            .split_once('|')
+            .map_or((triggered.query, None), |(ty, rest)| {
+                (ty, Some(rest.trim()))
+            });
+        (
+            type_part.trim().to_owned(),
+            word.filter(|word| !word.is_empty()).map(str::to_owned),
+        )
+    };
+    let metadata = metadata
+        .filter(|word| !word.trim().is_empty())
+        .map_or_else(String::new, |word| format!("|{}", word.trim()));
+    let text = format!("[!{type_name}{metadata}]");
+    let consume = usize::from(triggered.after.starts_with(']'));
+    let cursor = match accept {
+        Accept::Inside => text.len().saturating_sub(1),
+        _ => text.len(),
+    };
+    Insertion {
+        text,
+        cursor,
+        consume,
     }
 }
 
@@ -169,7 +207,7 @@ fn parts(triggered: &Triggered<'_>, item: &Item, vault: &Vault<'_>, opts: Option
         // Nothing resolved: the query is linked as it was typed. A `|` in it
         // still splits, so `[[Alpha|disp` keeps `disp` as the display text and
         // links `Alpha` even though no file was picked.
-        Item::Tag { .. } | Item::Literal => {
+        Item::Tag { .. } | Item::Literal | Item::Callout { .. } => {
             let parsed = parse_wikilink_body(triggered.query);
             Parts {
                 path: parsed.target,
@@ -697,5 +735,45 @@ mod tests {
             ),
             "#inline-tag"
         );
+    }
+
+    #[test]
+    fn accepting_a_callout_row_closes_the_marker_and_keeps_metadata() {
+        let index = vault();
+        let opts = wiki(LinkFormat::Shortest);
+        assert_eq!(
+            accept(&index, "Scratch.md", "> [!ti", "tip", Accept::Whole, opts),
+            "> [!tip]"
+        );
+        assert_eq!(
+            accept(
+                &index,
+                "Scratch.md",
+                "Text [!note|pi",
+                "pink",
+                Accept::Whole,
+                opts
+            ),
+            "Text [!note|pink]"
+        );
+        // A closing bracket already after the cursor is consumed, not doubled.
+        let line = "## [!tip]";
+        let triggered = trigger(line, 8).expect("triggers inside the marker");
+        let path = source("Scratch.md");
+        let vault = Vault {
+            index: &index,
+            source: &path,
+        };
+        let insertion = insert(
+            &triggered,
+            &Item::Callout {
+                type_name: "tip".to_owned(),
+                metadata: None,
+            },
+            Accept::Whole,
+            &vault,
+            opts,
+        );
+        assert_eq!((insertion.text.as_str(), insertion.consume), ("[!tip]", 1));
     }
 }

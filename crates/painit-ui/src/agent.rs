@@ -1699,6 +1699,7 @@ mod tests {
                 plugins: crate::backend::PluginCatalog::default(),
                 obsidian_plugins: Vec::new(),
                 settings: VaultSettings::default(),
+                keychain: painit_core::Keychain::default(),
                 diagnostics: Vec::new(),
                 cache_meta: std::collections::BTreeMap::new(),
                 cache_stats: painit_core::CacheLoadStats::default(),

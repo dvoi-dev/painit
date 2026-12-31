@@ -70,12 +70,37 @@ that:
 > Only the header is shown until it is clicked.
 ```
 
+The same callout works in three formats:
+
+- **Block:** `> [!example] Title` with the body quoted on following `>` lines.
+- **Heading:** `## [!example] Title` stays a real heading, so it appears in
+  the outline, heading links, and tables of contents.
+- **Inline:** `[!example]` is a coloured pill, and `[!example]{Text}` sets its
+  own text.
+
+Add metadata after a `|` to recolour just that callout, for example
+`[!note|pink]`, `## [!tip|green] Title`, or `[!warning|red]{Watch out}`.
+Metadata selects a palette by name or word: `blue`, `cyan`, `green`, `orange`,
+`red`/`pink`, `purple`, `yellow`, and `gray`. A `#rrggbb` hex colour also
+works.
+
 Obsidian's types and their aliases are recognised: `note`, `abstract`
 (`summary`, `tldr`), `info`, `todo`, `tip` (`hint`, `important`), `success`
 (`check`, `done`), `question` (`help`, `faq`), `warning` (`caution`,
 `attention`), `failure` (`fail`, `missing`), `danger` (`error`), `bug`,
 `example`, and `quote` (`cite`). An unknown type renders as a note callout.
 Without a title, the type name supplies one.
+
+**Settings → Callouts** edits `callouts.json` in the vault's configuration
+directory (`.painit/`, or `.obsidian/` when the vault has one): create,
+edit, duplicate, remove, and reset callout types, change their name, aliases,
+palette, icon (embedded icon names or an emoji), and choose which formats
+offer them. A fallback callout styles unknown types. JSON from Callout
+Studio, Callout Manager, and Admonition can be imported from the same page,
+and `callouts.json` is a normal backup file.
+
+Typing `[!` anywhere in a note opens the callout picker, and typing `|` after
+a type offers its metadata words.
 
 ## Highlights and comments
 

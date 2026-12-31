@@ -537,6 +537,9 @@ impl WorkspaceView {
     }
 
     pub(super) fn render_dialog(&self, mode: &DialogMode, cx: &mut Context<Self>) -> AnyElement {
+        if let DialogMode::Secret(existing) = mode {
+            return self.render_secret_dialog(existing.as_deref(), cx);
+        }
         let theme = self.theme;
         let (title, prompt) = match mode {
             DialogMode::NewNote | DialogMode::NewNoteIn(_) => (
@@ -558,6 +561,20 @@ impl WorkspaceView {
                 "Hex color like #3B82F6; leave empty for the theme default",
             ),
             DialogMode::SettingText(field) => (field.label(), "Leave empty to use the default"),
+            DialogMode::CalloutField { field, .. } => (field.label(), field.prompt()),
+            DialogMode::NewCallout => (
+                "New callout",
+                "Callout id written after `[!`, such as `comic`",
+            ),
+            DialogMode::CalloutFallback => (
+                "Fallback callout",
+                "Callout id used for unknown types; leave empty to use `note`",
+            ),
+            DialogMode::CalloutImport => (
+                "Import callouts",
+                "Paste Callout Studio, Callout Manager, or Admonition JSON",
+            ),
+            DialogMode::Secret(_) => ("Secret", ""),
             DialogMode::InstallPlugin(None) => (
                 "Install plugin",
                 "Path to a plugin folder or .zip archive, or an http(s) URL",
@@ -629,11 +646,18 @@ impl WorkspaceView {
                 .child(self.styled_button(
                     "dialog-confirm",
                     match mode {
-                        DialogMode::NewNote | DialogMode::NewNoteIn(_) => "Create",
+                        DialogMode::NewNote | DialogMode::NewNoteIn(_) | DialogMode::NewCallout => {
+                            "Create"
+                        }
                         DialogMode::Move(_) => "Move",
                         DialogMode::Duplicate(_) => "Duplicate",
                         DialogMode::EncryptFolder => "Encrypt",
-                        DialogMode::SaveWorkspace | DialogMode::SettingText(_) => "Save",
+                        DialogMode::SaveWorkspace
+                        | DialogMode::SettingText(_)
+                        | DialogMode::CalloutField { .. }
+                        | DialogMode::CalloutFallback
+                        | DialogMode::Secret(_) => "Save",
+                        DialogMode::CalloutImport => "Import",
                         DialogMode::InstallPlugin(None) => "Install",
                         DialogMode::InstallPlugin(Some(_)) => "Update",
                         DialogMode::BackupVault => "Back up",

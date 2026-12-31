@@ -70,6 +70,12 @@ pub enum PlatformError {
         /// Human-readable explanation of the failure.
         message: String,
     },
+    /// A keychain document could not be read, rendered, or validated.
+    #[error("keychain failed: {message}")]
+    Keychain {
+        /// Human-readable explanation of the failure.
+        message: String,
+    },
     /// A Git repository operation failed or the `git` executable is unavailable.
     #[error("{message}")]
     Git {

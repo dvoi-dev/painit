@@ -12,4 +12,5 @@ capabilities = [
   "commands:register",
   "ui:panel",
   "markdown:transform",
+  "secrets:read",
 ]

@@ -114,12 +114,13 @@ impl Render for TextArea {
             };
             let scroll = self.layout.table_scroll(widget_index);
             let dimmed = self.focus_mode && !self.active_paragraph.contains(&widget.start);
-            let element = widget.element(
+            let element = widget.element_with_callouts(
                 &self.theme,
                 f32::from(self.font_size),
                 self.embed_source.as_ref(),
                 self.link_hover.as_ref(),
                 scroll,
+                self.callouts.as_ref(),
             );
             root = root.child(
                 div()

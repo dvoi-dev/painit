@@ -23,7 +23,14 @@ impl WorkspaceView {
         let from_workspace_manager = matches!(self.overlay, Overlay::Workspaces)
             && matches!(mode, DialogMode::SaveWorkspace);
         let from_settings = matches!(self.overlay, Overlay::Settings)
-            && matches!(mode, DialogMode::InstallPlugin(_));
+            && matches!(
+                mode,
+                DialogMode::InstallPlugin(_)
+                    | DialogMode::CalloutField { .. }
+                    | DialogMode::NewCallout
+                    | DialogMode::CalloutFallback
+                    | DialogMode::CalloutImport
+            );
         if !from_workspace_manager && !from_settings && self.block_for_overlay(cx) {
             return;
         }
@@ -70,6 +77,20 @@ impl WorkspaceView {
                 .session
                 .vault_settings()
                 .map_or_else(String::new, |settings| field.value(settings)),
+            DialogMode::CalloutField { id, field } => self
+                .session
+                .callout_config()
+                .registry()
+                .definition(id)
+                .map_or_else(String::new, |definition| field.value(definition)),
+            DialogMode::NewCallout | DialogMode::CalloutImport | DialogMode::Secret(_) => {
+                String::new()
+            }
+            DialogMode::CalloutFallback => self
+                .session
+                .callout_config()
+                .fallback
+                .unwrap_or_else(|| "note".to_owned()),
             DialogMode::InstallPlugin(_) | DialogMode::RestoreBackup(None) => String::new(),
             DialogMode::BackupVault => self
                 .session
@@ -948,6 +969,8 @@ impl WorkspaceView {
                 self.overlay,
                 Overlay::Dialog(
                     DialogMode::SettingText(_)
+                        | DialogMode::CalloutField { .. }
+                        | DialogMode::CalloutFallback
                         | DialogMode::EncryptFolder
                         | DialogMode::InstallPlugin(_)
                 )
@@ -1035,6 +1058,30 @@ impl WorkspaceView {
                 }
                 self.pending_focus = Some(self.note_focus_target());
                 cx.notify();
+            }
+            Overlay::Dialog(DialogMode::CalloutField { id, field }) => {
+                self.overlay = Overlay::Settings;
+                self.pending_focus = Some(FocusTarget::Settings);
+                self.apply_callout_field(&id, field, value, cx);
+            }
+            Overlay::Dialog(DialogMode::NewCallout) => {
+                self.overlay = Overlay::Settings;
+                self.pending_focus = Some(FocusTarget::Settings);
+                self.create_callout(&value, cx);
+            }
+            Overlay::Dialog(DialogMode::Secret(existing)) => {
+                let secret_value = self.dialog_second_input.read(cx).content().to_owned();
+                self.save_secret(existing.as_deref(), &value, &secret_value, cx);
+            }
+            Overlay::Dialog(DialogMode::CalloutFallback) => {
+                self.overlay = Overlay::Settings;
+                self.pending_focus = Some(FocusTarget::Settings);
+                self.set_callout_fallback(&value, cx);
+            }
+            Overlay::Dialog(DialogMode::CalloutImport) => {
+                self.overlay = Overlay::Settings;
+                self.pending_focus = Some(FocusTarget::Settings);
+                self.import_callout_json(&value, cx);
             }
             Overlay::Dialog(DialogMode::InstallPlugin(expected)) => {
                 if value.is_empty() {

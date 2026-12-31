@@ -22,7 +22,7 @@ pub mod insert;
 pub mod links;
 pub mod trigger;
 
-pub use candidates::{Item, LIMIT, Suggestion, Vault, suggestions};
+pub use candidates::{Item, LIMIT, Suggestion, Vault, suggestions, suggestions_with_callouts};
 pub use insert::{Accept, Insertion, Options, file_link, insert};
 pub use links::LinkFormat;
 pub use trigger::{Kind, Triggered, trigger};

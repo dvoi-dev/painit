@@ -83,6 +83,45 @@ impl PluginVault for UnavailableVault {
     }
 }
 
+/// Stands in while no keychain is reachable. Every read reports that the
+/// secret does not exist, so plugins fall back to their own handling.
+#[derive(Debug)]
+struct UnavailableSecrets;
+
+impl PluginSecrets for UnavailableSecrets {
+    fn read(&self, _name: &str) -> Option<String> {
+        None
+    }
+}
+
+/// Platform-backed keychain access for Wasm plugin imports.
+#[derive(Debug)]
+pub(super) struct KeychainPluginSecrets {
+    config_dir: PathBuf,
+    vault_root: PathBuf,
+}
+
+impl KeychainPluginSecrets {
+    pub(super) fn new(config_dir: PathBuf, vault_root: PathBuf) -> Self {
+        Self {
+            config_dir,
+            vault_root,
+        }
+    }
+}
+
+impl PluginSecrets for KeychainPluginSecrets {
+    fn read(&self, name: &str) -> Option<String> {
+        match painit_platform::load_keychain(&self.config_dir, &self.vault_root) {
+            Ok(keychain) => keychain.get(name).map(str::to_owned),
+            Err(error) => {
+                tracing::warn!(%error, "plugin keychain could not be read");
+                None
+            }
+        }
+    }
+}
+
 /// Platform-backed vault access for Wasm plugin imports.
 #[derive(Debug)]
 pub(super) struct FsPluginVault {
@@ -465,14 +504,31 @@ impl DesktopBackend {
     ) -> Result<WasmPlugin, PluginHostError> {
         let grant =
             CapabilityGrant::new(permission.plugin.clone(), permission.capabilities.clone());
-        let mut plugin = self.plugin_host.load_package_with_vault(
+        let mut plugin = self.plugin_host.load_package_with_vault_and_secrets(
             package,
             grant,
             desktop_plugin_limits(),
             self.plugin_vault(vault_root),
+            self.plugin_secrets(vault_root),
         )?;
         plugin.init()?;
         Ok(plugin)
+    }
+
+    /// Keychain access for Wasm plugin `read-secret` imports. The keychain is
+    /// read from the application configuration directory on each call, so a
+    /// secret added in Settings is visible without restarting the plugin.
+    pub(super) fn plugin_secrets(&self, vault_root: Option<&Path>) -> Arc<dyn PluginSecrets> {
+        let Some(root) = vault_root else {
+            return Arc::new(UnavailableSecrets);
+        };
+        match self.encryption_config_dir() {
+            Ok(config_dir) => Arc::new(KeychainPluginSecrets::new(config_dir, root.to_path_buf())),
+            Err(error) => {
+                tracing::warn!(%error, "plugin keychain access is unavailable");
+                Arc::new(UnavailableSecrets)
+            }
+        }
     }
 
     pub(super) fn plugin_vault(&self, vault_root: Option<&Path>) -> Arc<dyn PluginVault> {

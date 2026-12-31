@@ -167,6 +167,8 @@ pub enum IconName {
     AlignRight,
     /// Delete row or column (`trash-2.svg`).
     Trash2,
+    /// Keychain secrets (`key.svg`).
+    Key,
 }
 
 impl IconName {
@@ -252,6 +254,7 @@ impl IconName {
         Self::AlignCenter,
         Self::AlignRight,
         Self::Trash2,
+        Self::Key,
     ];
 
     /// Asset path passed to `gpui::svg().path(...)`.
@@ -338,7 +341,85 @@ impl IconName {
             Self::AlignCenter => "icons/align-center.svg",
             Self::AlignRight => "icons/align-right.svg",
             Self::Trash2 => "icons/trash-2.svg",
+            Self::Key => "icons/key.svg",
         }
+    }
+
+    /// Maps a Callout Studio icon name to an embedded icon.
+    ///
+    /// The lookup accepts kebab-case icon names and a few common aliases so
+    /// custom callout definitions work without a separate asset library.
+    #[must_use]
+    pub fn from_callout_icon(name: &str) -> Option<Self> {
+        let name = name.trim().to_ascii_lowercase();
+        Some(match name.as_str() {
+            "pencil" | "pencil-line" | "edit" | "note" => Self::Pencil,
+            "file-text" | "file" | "file-code" | "note-text" | "document" => Self::FileText,
+            "info" => Self::Info,
+            "check-circle" | "check-circle-2" | "circle-check" | "todo" | "success" => {
+                Self::CheckCircle
+            }
+            "sparkles" | "star" | "lightbulb" | "zap" | "tip" => Self::Sparkles,
+            "help-circle" | "circle-help" | "question" => Self::HelpCircle,
+            "alert-triangle" | "triangle-alert" | "warning" | "shield-alert" => Self::AlertTriangle,
+            "alert-circle" | "circle-alert" | "alert-octagon" | "octagon-alert" | "x-circle"
+            | "bug" | "flame" | "danger" | "failure" | "error" | "ban" => Self::AlertCircle,
+            "quote" | "message-square-quote" | "message-quote" => Self::Quote,
+            "link" | "link-2" => Self::Link,
+            "external-link" => Self::ExternalLink,
+            "hash" | "tag" => Self::Hash,
+            "bookmark" | "flag" => Self::Bookmark,
+            "calendar" | "calendar-days" | "clock" => Self::Calendar,
+            "check" | "check-check" => Self::Check,
+            "list" | "list-checks" => Self::List,
+            "settings" | "cog" | "gear" => Self::Settings,
+            "search" | "magnifying-glass" => Self::Search,
+            "folder" | "folder-open" => Self::Folder,
+            "table" | "table-2" => Self::Table,
+            "layout-grid" | "grid" => Self::LayoutGrid,
+            "code" | "code-2" => Self::Code,
+            "square-code" => Self::SquareCode,
+            "bold" => Self::Bold,
+            "italic" => Self::Italic,
+            "strikethrough" => Self::Strikethrough,
+            "highlighter" => Self::Highlighter,
+            "sigma" => Self::Sigma,
+            "percent" => Self::Percent,
+            "list-ordered" => Self::ListOrdered,
+            "list-todo" | "list-plus" => Self::ListTodo,
+            "pilcrow" | "paragraph" => Self::Pilcrow,
+            "minus" => Self::Minus,
+            "plus" => Self::Plus,
+            "x" => Self::X,
+            "pin" => Self::Pin,
+            "save" => Self::Save,
+            "puzzle" => Self::Puzzle,
+            "terminal" => Self::Terminal,
+            "graph" | "network" => Self::Graph,
+            "git-branch" => Self::GitBranch,
+            "backlink" => Self::Backlink,
+            "outgoing-link" => Self::Outgoing,
+            "properties" => Self::Properties,
+            "book-open" => Self::BookOpen,
+            "crosshair" => Self::Crosshair,
+            "paintbrush" => Self::Paintbrush,
+            "scissors" => Self::Scissors,
+            "copy" => Self::Copy,
+            "clipboard" => Self::Clipboard,
+            "clipboard-type" => Self::ClipboardType,
+            "square-dashed" => Self::SquareDashed,
+            "remove-formatting" => Self::RemoveFormatting,
+            "superscript" => Self::Superscript,
+            "arrow-up" => Self::ArrowUp,
+            "arrow-down" => Self::ArrowDown,
+            "arrow-left" => Self::ArrowLeft,
+            "arrow-right" => Self::ArrowRight,
+            "align-left" => Self::AlignLeft,
+            "align-center" => Self::AlignCenter,
+            "align-right" => Self::AlignRight,
+            "trash-2" | "trash" => Self::Trash2,
+            _ => return None,
+        })
     }
 
     const fn bytes(self) -> &'static [u8] {
@@ -425,6 +506,7 @@ impl IconName {
             Self::AlignCenter => include_bytes!("../../../assets/icons/ui/align-center.svg"),
             Self::AlignRight => include_bytes!("../../../assets/icons/ui/align-right.svg"),
             Self::Trash2 => include_bytes!("../../../assets/icons/ui/trash-2.svg"),
+            Self::Key => include_bytes!("../../../assets/icons/ui/key.svg"),
         }
     }
 }

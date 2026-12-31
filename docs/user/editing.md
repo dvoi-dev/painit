@@ -51,6 +51,11 @@ the Markdown in place:
 - inline math is typeset in place with its `$` delimiters hidden; the source
   shows while the caret or selection touches the formula.
 
+Typing `[!` in any note opens the callout picker: block, heading, and inline
+callouts all complete from the vault's definitions, and `|` offers the
+metadata words that recolour a single callout. See
+[Markdown](markdown.md#callouts).
+
 Syntax reappears only where you work: the `**` around a bold word shows while
 the caret or selection touches that word, and the rest of the line stays
 formatted. Other blocks show their source while the caret is in them, but a

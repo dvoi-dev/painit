@@ -3167,6 +3167,7 @@ pub fn collect_pdf_targets(parsed: &ParsedMarkdown) -> Vec<String> {
                 MarkdownBlock::Heading { inlines: spans, .. }
                 | MarkdownBlock::Blockquote { inlines: spans, .. }
                 | MarkdownBlock::Paragraph { inlines: spans } => inlines(spans, out),
+                MarkdownBlock::CalloutHeading { title, .. } => inlines(title, out),
                 MarkdownBlock::Callout { blocks: nested, .. } => walk(nested, out),
                 MarkdownBlock::List { items } => {
                     for item in items {

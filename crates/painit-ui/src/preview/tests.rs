@@ -348,6 +348,77 @@ fn callouts_carry_fold_and_nested_blocks() {
 }
 
 #[test]
+fn heading_and_inline_callouts_parse_into_their_formats() {
+    let parsed = parse_markdown(
+        "## [!tip] Heading callout\n\nText [!note] and [!warning|pink]{Watch out} end.\n",
+    );
+    assert!(matches!(
+        parsed.blocks().first(),
+        Some(MarkdownBlock::CalloutHeading {
+            level: 2,
+            type_name,
+            metadata,
+            title,
+        }) if type_name == "tip"
+            && metadata.is_empty()
+            && title == &[InlineSpan::Text("Heading callout".to_owned())]
+    ));
+    assert!(
+        matches!(
+            parsed.blocks().get(2),
+            Some(MarkdownBlock::Paragraph { .. })
+        ),
+        "paragraph expected"
+    );
+    let Some(MarkdownBlock::Paragraph { inlines }) = parsed.blocks().get(2) else {
+        return;
+    };
+    assert!(inlines.iter().any(|span| matches!(
+        span,
+        InlineSpan::Callout { type_name, text, .. }
+            if type_name == "note" && text.is_empty()
+    )));
+    assert!(inlines.iter().any(|span| matches!(
+        span,
+        InlineSpan::Callout { type_name, metadata, text }
+            if type_name == "warning" && metadata == &["pink".to_owned()] && text == "Watch out"
+    )));
+}
+
+#[test]
+fn block_callouts_carry_metadata_words() {
+    let parsed = parse_markdown("> [!note|pink] Colored\n> Body\n");
+    assert!(matches!(
+        parsed.blocks().first(),
+        Some(MarkdownBlock::Callout { type_name, metadata, title, .. })
+            if type_name == "note" && metadata == &["pink".to_owned()] && title == "Colored"
+    ));
+}
+
+#[test]
+fn preview_uses_configured_callout_registry() {
+    let mut config = painit_core::callouts::CalloutConfig::default();
+    config
+        .upsert_definition(painit_core::callouts::CalloutDefinition {
+            id: "comic".to_owned(),
+            name: "Comic".to_owned(),
+            aliases: vec!["fun".to_owned()],
+            palette: "#ea580c".to_owned(),
+            icon: "sparkles".to_owned(),
+            formats: Default::default(),
+        })
+        .expect("valid definition");
+    let parsed = super::parse_note_with_callouts(
+        "Hi [!comic]{Fun}",
+        ReadingOptions::default(),
+        std::sync::Arc::new(config.registry()),
+    );
+    let resolved = parsed.callouts().resolve("fun", &[]);
+    assert_eq!(resolved.definition_id, "comic");
+    assert_eq!(resolved.colors.accent, "#ea580c");
+}
+
+#[test]
 fn tables_parse_header_alignment_and_rows() {
     let parsed = parse_markdown("| A | B |\n|---|--:|\n| 1 | 2 |\n");
     assert!(matches!(

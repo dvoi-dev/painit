@@ -67,6 +67,7 @@ impl Session {
             conflicts: ConflictTracker::new(),
             feed,
             settings: snapshot.settings,
+            keychain: snapshot.keychain,
             search: RefCell::new(SearchCache::default()),
             canvas_generation: 0,
             cache_meta: snapshot.cache_meta,

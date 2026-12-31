@@ -25,6 +25,7 @@ pub mod fs_vault;
 pub mod git;
 pub mod http;
 pub mod index_cache;
+pub mod keychain;
 pub mod obsidian_plugins;
 pub mod paths;
 pub mod plugin_archive;
@@ -73,6 +74,7 @@ pub use git::{
     status as git_status,
 };
 pub use index_cache::IndexCacheStore;
+pub use keychain::{KEYCHAIN_DIRECTORY, keychain_file_path, load_keychain, save_keychain};
 pub use obsidian_plugins::{
     OBSIDIAN_PLUGINS_DIRECTORY, ObsidianPluginManifest, list_obsidian_plugin_manifests,
 };

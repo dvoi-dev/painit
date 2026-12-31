@@ -300,6 +300,30 @@ impl PluginHost {
         limits: PluginLimits,
         vault: Arc<dyn PluginVault>,
     ) -> Result<WasmPlugin, PluginHostError> {
+        self.load_package_with_vault_and_secrets(
+            package,
+            grant,
+            limits,
+            vault,
+            Arc::new(crate::secrets::MemorySecrets::new()),
+        )
+    }
+
+    /// Instantiates a plugin from bytes, backing its vault imports with `vault`
+    /// and its `read-secret` import with `secrets`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PluginHostError`] when the grant does not belong to the plugin,
+    /// or the component cannot be compiled or instantiated.
+    pub fn load_package_with_vault_and_secrets(
+        &self,
+        package: &WasmPackage,
+        grant: CapabilityGrant,
+        limits: PluginLimits,
+        vault: Arc<dyn PluginVault>,
+        secrets: Arc<dyn crate::secrets::PluginSecrets>,
+    ) -> Result<WasmPlugin, PluginHostError> {
         let component = self.compile(package)?;
         WasmPlugin::instantiate(
             &self.engine,
@@ -309,6 +333,7 @@ impl PluginHost {
             grant,
             limits,
             vault,
+            secrets,
         )
     }
 

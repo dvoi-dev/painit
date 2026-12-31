@@ -119,9 +119,9 @@ A plugin exports:
   rendering fenced code blocks whose language the plugin claims (`markdown:transform` required);
 - `on-lifecycle(event: string) -> u32`;
 - and may call the host imports `log`, `register-command`, `read-note`,
-  `write-note`, `query-index`, `resolve-link`, and `metadata` when its
-  capability set allows them, plus `load-data` and `save-data` for its own
-  `data.json`.
+  `write-note`, `query-index`, `resolve-link`, `metadata`, and `read-secret`
+  when its capability set allows them, plus `load-data` and `save-data` for
+  its own `data.json`.
 
 `load-data` returns the plugin folder's `data.json` as UTF-8 text without a
 byte order mark, or none when the file is absent. `save-data` validates that
@@ -151,6 +151,12 @@ when the path is absent: `title`, `frontmatter`, `headings`, `links`, `embeds`,
 `original`, `heading`, `displayText`, `line`, `column`, and byte `position`;
 sections span each heading from its line to the next heading. It requires
 `vault:read`.
+
+`read-secret(name)` returns the value of the named secret the user added under
+**Settings → Keychain**, or none when no secret with that name exists. Names
+match ignoring ASCII case and surrounding whitespace. It requires
+`secrets:read`; the keychain lives in the application configuration directory,
+never in the vault, so a synced vault never carries secret values.
 
 A manifest declares the module entry and the capabilities it requests:
 

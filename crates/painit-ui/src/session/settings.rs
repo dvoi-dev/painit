@@ -1,5 +1,6 @@
 use painit_core::settings::{
-    BacklinkConfig, CommandPaletteConfig, ExcludeRules, SwitcherConfig, WorkspaceConfig,
+    BacklinkConfig, CalloutConfig, CommandPaletteConfig, ExcludeRules, SwitcherConfig,
+    WorkspaceConfig,
 };
 
 use super::{
@@ -227,6 +228,72 @@ impl Session {
             .ok_or(SessionError::NoVault)?;
         settings.switcher = Some(switcher);
         self.save_settings_silently(settings)
+    }
+
+    /// Returns the Callout Studio configuration of the open vault, or defaults
+    /// when none has been saved yet.
+    #[must_use]
+    pub fn callout_config(&self) -> CalloutConfig {
+        self.vault_settings()
+            .map(crate::backend::VaultSettings::callouts)
+            .unwrap_or_default()
+    }
+
+    /// Returns the built Callout Studio registry for the open vault.
+    #[must_use]
+    pub fn callout_registry(&self) -> std::sync::Arc<painit_core::callouts::CalloutRegistry> {
+        std::sync::Arc::new(self.callout_config().registry())
+    }
+
+    /// Updates the Callout Studio configuration and writes `callouts.json`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_callout_config(&mut self, callouts: CalloutConfig) -> Result<(), SessionError> {
+        let mut settings = self
+            .vault_settings()
+            .cloned()
+            .ok_or(SessionError::NoVault)?;
+        settings.callouts = Some(callouts);
+        self.save_settings_silently(settings)
+    }
+
+    /// Returns the keychain of the open vault, or an empty keychain when no
+    /// vault is open.
+    #[must_use]
+    pub fn keychain(&self) -> painit_core::Keychain {
+        self.vault
+            .as_ref()
+            .map_or_else(painit_core::Keychain::default, |context| {
+                context.keychain.clone()
+            })
+    }
+
+    /// Replaces the in-memory keychain and writes it to the application
+    /// configuration directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SessionError::NoVault`] without an open vault and
+    /// [`SessionError::Backend`] when the write fails.
+    pub fn update_keychain(&mut self, keychain: painit_core::Keychain) -> Result<(), SessionError> {
+        let root = self
+            .vault
+            .as_ref()
+            .ok_or(SessionError::NoVault)?
+            .vault
+            .root()
+            .to_path_buf();
+        self.backend
+            .save_keychain(&root, &keychain)
+            .map_err(SessionError::Backend)?;
+        if let Some(context) = self.vault.as_mut() {
+            context.keychain = keychain;
+        }
+        self.status = "Saved keychain".to_owned();
+        Ok(())
     }
 
     /// Saves settings through the backend without replacing the status line.

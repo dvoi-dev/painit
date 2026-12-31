@@ -31,6 +31,7 @@ pub(super) fn platform_error(error: PlatformError) -> BackendError {
         },
         PlatformError::WatcherUnavailable { message } => BackendError::Watcher { message },
         PlatformError::Encryption { message } => BackendError::Encryption { message },
+        PlatformError::Keychain { message } => BackendError::Config { message },
         PlatformError::Git { message } => BackendError::Git { message },
         PlatformError::Download { message } => BackendError::Download { message },
         PlatformError::UnsupportedDesktopFeature { feature } => {

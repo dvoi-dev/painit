@@ -36,6 +36,7 @@ fn plugin_consent(plugin: &PluginSummary) -> String {
             Capability::UiPanel => "show a panel",
             Capability::MarkdownTransform => "change how Markdown is shown",
             Capability::KeymapOverride => "change shortcuts",
+            Capability::SecretsRead => "read stored secrets",
         })
         .collect();
     if !rights.is_empty() {

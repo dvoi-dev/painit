@@ -15,8 +15,9 @@ use painit_core::PlatformPaths as _;
 use painit_core::git::{FileDiff, GitCommit, GitStatus};
 use painit_core::spellcheck::{DictionaryFiles, DictionaryInfo};
 use painit_core::{
-    CapabilityGrant, CommandId, ContentDigest, FileFingerprint, IndexCacheSnapshot, NoteContent,
-    NoteFileMetadata, NotePath, PluginId, UiEvent, UiPanel, VaultError, VaultWindowState,
+    CapabilityGrant, CommandId, ContentDigest, FileFingerprint, IndexCacheSnapshot, Keychain,
+    NoteContent, NoteFileMetadata, NotePath, PluginId, UiEvent, UiPanel, VaultError,
+    VaultWindowState,
 };
 use painit_platform::{
     FsVault, IndexCacheStore, PlatformError, PluginPermission, PluginPermissions, VaultLayout,
@@ -24,7 +25,8 @@ use painit_platform::{
 };
 use painit_plugin_host::{
     DeclarativeExtension, DeclarativeKind, PluginDescriptor, PluginHost, PluginHostError,
-    PluginLimits, PluginTier as HostTier, PluginVault, PluginVaultError, WasmPackage, WasmPlugin,
+    PluginLimits, PluginSecrets, PluginTier as HostTier, PluginVault, PluginVaultError,
+    WasmPackage, WasmPlugin,
 };
 use painit_ui::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus as UiAudioPlaybackStatus,
@@ -427,6 +429,7 @@ impl UiBackend for DesktopBackend {
                 command_palette: config.command_palette,
                 switcher: config.switcher,
                 types: config.types,
+                callouts: config.callouts,
                 diagnostics: config.diagnostics,
             },
             Err(error) => VaultSettings {
@@ -476,9 +479,28 @@ impl UiBackend for DesktopBackend {
             command_palette: settings.command_palette.clone(),
             switcher: settings.switcher.clone(),
             types: settings.types.clone(),
+            callouts: settings.callouts.clone(),
             diagnostics: Vec::new(),
         };
         painit_platform::write_vault_config(root, &config).map_err(platform_error)
+    }
+
+    fn load_keychain(&self, root: &Path) -> Keychain {
+        let Ok(config_dir) = self.encryption_config_dir() else {
+            return Keychain::default();
+        };
+        match painit_platform::load_keychain(&config_dir, root) {
+            Ok(keychain) => keychain,
+            Err(error) => {
+                tracing::warn!(%error, vault = %root.display(), "could not load the keychain");
+                Keychain::default()
+            }
+        }
+    }
+
+    fn save_keychain(&self, root: &Path, keychain: &Keychain) -> Result<(), BackendError> {
+        let config_dir = self.encryption_config_dir()?;
+        painit_platform::save_keychain(&config_dir, root, keychain).map_err(platform_error)
     }
 
     fn save_recovery_snapshot(

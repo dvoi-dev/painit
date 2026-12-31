@@ -10,9 +10,33 @@ pub fn parse_markdown(source: &str) -> ParsedMarkdown {
     parse_note(source, ReadingOptions::default())
 }
 
+/// Parses a Markdown source string with Callout Studio definitions.
+#[must_use]
+pub fn parse_markdown_with_callouts(
+    source: &str,
+    callouts: std::sync::Arc<CalloutRegistry>,
+) -> ParsedMarkdown {
+    parse_note_with_callouts(source, ReadingOptions::default(), callouts)
+}
+
 /// Parses a note the way `options` asks for.
 #[must_use]
 pub fn parse_note(source: &str, options: ReadingOptions) -> ParsedMarkdown {
+    parse_note_with_callouts(
+        source,
+        options,
+        std::sync::Arc::new(CalloutRegistry::default()),
+    )
+}
+
+/// Parses a note the way `options` asks for, rendering callouts with
+/// `callouts`.
+#[must_use]
+pub fn parse_note_with_callouts(
+    source: &str,
+    options: ReadingOptions,
+    callouts: std::sync::Arc<CalloutRegistry>,
+) -> ParsedMarkdown {
     let split = painit_core::split_document(source);
     let body = split.body;
     let body_offset = source.len().saturating_sub(body.len());
@@ -46,6 +70,7 @@ pub fn parse_note(source: &str, options: ReadingOptions) -> ParsedMarkdown {
         thematic_breaks,
         folded_callouts: Arc::new(Mutex::new(HashSet::new())),
         options,
+        callouts,
     }
 }
 
@@ -329,10 +354,20 @@ fn parse_blocks(
         }
 
         if let Some((level, text)) = atx_heading(trimmed) {
-            blocks.push(MarkdownBlock::Heading {
-                level,
-                inlines: parse_inlines_with_ref(text, footnotes),
-            });
+            if let Some(marker) = painit_core::callouts::parse_marker(text) {
+                let title = text.get(marker.full_len..).unwrap_or_default().trim();
+                blocks.push(MarkdownBlock::CalloutHeading {
+                    level,
+                    type_name: marker.type_name,
+                    metadata: marker.metadata,
+                    title: parse_inlines_with_ref(title, footnotes),
+                });
+            } else {
+                blocks.push(MarkdownBlock::Heading {
+                    level,
+                    inlines: parse_inlines_with_ref(text, footnotes),
+                });
+            }
             index = index.saturating_add(1);
             continue;
         }
@@ -354,9 +389,10 @@ fn parse_blocks(
                 index = index.saturating_add(1);
             }
             if !footnotes.at_nesting_limit()
-                && let Some((type_name, fold, title)) = quote_lines.first().and_then(|line| {
-                    parse_callout_header(line.trim_start().trim_start_matches('>'))
-                })
+                && let Some((type_name, metadata, fold, title)) =
+                    quote_lines.first().and_then(|line| {
+                        parse_callout_header(line.trim_start().trim_start_matches('>'))
+                    })
             {
                 let body: Vec<String> = quote_lines
                     .iter()
@@ -371,6 +407,7 @@ fn parse_blocks(
                 );
                 blocks.push(MarkdownBlock::Callout {
                     type_name: type_name.clone(),
+                    metadata,
                     callout_type: canonical_callout_type(&type_name),
                     title,
                     fold,
@@ -559,31 +596,14 @@ fn strip_quote_prefix(line: &str) -> &str {
     rest.strip_prefix(' ').unwrap_or(rest)
 }
 
-fn parse_callout_header(line: &str) -> Option<(String, Option<CalloutFold>, String)> {
-    let inner = line.trim().strip_prefix("[!")?;
-    let close = inner.find(']')?;
-    let type_name = inner.get(..close)?.trim().to_owned();
-    if type_name.is_empty() {
-        return None;
-    }
-    let mut rest = inner.get(close + 1..)?.trim();
-    let fold = match rest.chars().next() {
-        Some('-') => {
-            rest = rest.get(1..).unwrap_or("").trim();
-            Some(CalloutFold::Collapsed)
-        }
-        Some('+') => {
-            rest = rest.get(1..).unwrap_or("").trim();
-            Some(CalloutFold::Expanded)
-        }
-        _ => None,
-    };
-    let title = if rest.is_empty() {
-        callout_default_title(&type_name)
-    } else {
-        rest.to_owned()
-    };
-    Some((type_name, fold, title))
+fn parse_callout_header(line: &str) -> Option<(String, Vec<String>, Option<CalloutFold>, String)> {
+    let line = line.trim();
+    let marker = painit_core::callouts::parse_marker(line)?;
+    let fold = marker.fold;
+    let rest = line.get(marker.full_len..)?.trim();
+    let type_name = marker.type_name;
+    let title = rest.to_owned();
+    Some((type_name, marker.metadata, fold, title))
 }
 
 fn footnote_definition(lines: &[String], index: usize) -> Option<(String, Vec<String>, usize)> {
@@ -973,6 +993,31 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
                 label: label.to_owned(),
             });
             cursor = cursor.saturating_add(end).saturating_add(3);
+            continue;
+        }
+
+        if rest.starts_with("[!")
+            && let Some(marker) = painit_core::callouts::parse_marker(rest)
+        {
+            let mut consumed = marker.len;
+            let after = rest.get(marker.len..).unwrap_or_default();
+            let pill = if let Some(body) = after.strip_prefix('{')
+                && let Some(close) = body.find('}')
+            {
+                consumed = consumed
+                    .saturating_add(1)
+                    .saturating_add(close)
+                    .saturating_add(1);
+                body.get(..close).unwrap_or_default().to_owned()
+            } else {
+                String::new()
+            };
+            spans.push(InlineSpan::Callout {
+                type_name: marker.type_name,
+                metadata: marker.metadata,
+                text: pill,
+            });
+            cursor = cursor.saturating_add(consumed);
             continue;
         }
 

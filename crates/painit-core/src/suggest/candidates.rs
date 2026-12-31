@@ -7,6 +7,7 @@
 
 use std::ops::Range;
 
+use crate::callouts::{CalloutRegistry, is_valid_callout_type};
 use crate::index::{IndexedNote, VaultIndex};
 use crate::markdown::{LinkSubpath, parse_wikilink_body};
 use crate::note::NotePath;
@@ -59,6 +60,13 @@ pub enum Item {
     /// The query as typed: a note that does not exist yet, or display text
     /// after a `|` that is not one of the target's aliases.
     Literal,
+    /// A callout type, or a metadata word for an existing type.
+    Callout {
+        /// The callout type to write after `[!`.
+        type_name: String,
+        /// A metadata word to append after `|`, if one was picked.
+        metadata: Option<String>,
+    },
 }
 
 /// One row of the popup.
@@ -88,11 +96,118 @@ impl Suggestion {
 /// Returns the rows to offer for `triggered`, at most [`LIMIT`] of them.
 #[must_use]
 pub fn suggestions(triggered: &Triggered<'_>, vault: &Vault<'_>) -> Vec<Suggestion> {
+    suggestions_with_callouts(triggered, vault, None)
+}
+
+/// Returns the rows to offer for `triggered`, using `callouts` for `[!`
+/// suggestions and the built-in definitions when absent.
+#[must_use]
+pub fn suggestions_with_callouts(
+    triggered: &Triggered<'_>,
+    vault: &Vault<'_>,
+    callouts: Option<&CalloutRegistry>,
+) -> Vec<Suggestion> {
     let mut out = match triggered.kind {
         Kind::Link | Kind::Embed => link_suggestions(triggered.query, vault),
         Kind::Tag => tag_suggestions(triggered.query, vault),
+        Kind::Callout => callout_suggestions(triggered.query, callouts),
     };
     out.truncate(LIMIT);
+    out
+}
+
+/// Callout type rows, or palette metadata words after a `|`.
+fn callout_suggestions(query: &str, callouts: Option<&CalloutRegistry>) -> Vec<Suggestion> {
+    let builtin = CalloutRegistry::builtin();
+    let registry = callouts.unwrap_or(&builtin);
+    if let Some((type_part, word_query)) = query.split_once('|') {
+        let type_name = type_part.trim();
+        if !is_valid_callout_type(type_name) {
+            return Vec::new();
+        }
+        let word_query = word_query.trim();
+        let mut out = Vec::new();
+        for word in registry.metadata_words() {
+            let ranges = if word_query.is_empty() {
+                Vec::new()
+            } else {
+                match fuzzy_match(word_query, word) {
+                    Some(found) => found.ranges,
+                    None => continue,
+                }
+            };
+            out.push(Suggestion {
+                item: Item::Callout {
+                    type_name: type_name.to_owned(),
+                    metadata: Some(word.to_owned()),
+                },
+                label: word.to_owned(),
+                detail: Some("metadata word".to_owned()),
+                ranges,
+            });
+        }
+        return out;
+    }
+    let query = query.trim();
+    let mut scored: Vec<(f64, Suggestion)> = Vec::new();
+    for definition in registry.definitions() {
+        let matches = if query.is_empty() {
+            Some(crate::search::FuzzyMatch {
+                score: 0.0,
+                ranges: Vec::new(),
+            })
+        } else {
+            fuzzy_match(query, &definition.id).or_else(|| {
+                definition
+                    .aliases
+                    .iter()
+                    .find_map(|alias| fuzzy_match(query, alias))
+            })
+        };
+        let Some(found) = matches else {
+            continue;
+        };
+        let detail = if definition.name.trim().is_empty() {
+            None
+        } else {
+            Some(definition.name.clone())
+        };
+        scored.push((
+            found.score,
+            Suggestion {
+                item: Item::Callout {
+                    type_name: definition.id.clone(),
+                    metadata: None,
+                },
+                label: definition.id.clone(),
+                detail,
+                ranges: found.ranges,
+            },
+        ));
+    }
+    if !query.is_empty() {
+        scored.sort_by(|left, right| {
+            right
+                .0
+                .total_cmp(&left.0)
+                .then_with(|| left.1.label.cmp(&right.1.label))
+        });
+    }
+    let mut out: Vec<Suggestion> = scored
+        .into_iter()
+        .map(|(_, suggestion)| suggestion)
+        .collect();
+    if out.is_empty() && !query.is_empty() && is_valid_callout_type(query) {
+        out.push(Suggestion {
+            item: Item::Callout {
+                type_name: query.to_owned(),
+                metadata: None,
+            },
+            label: query.to_owned(),
+            detail: Some("New callout".to_owned()),
+            ranges: Vec::new(),
+        });
+    }
     out
 }
 
@@ -486,5 +601,17 @@ mod tests {
                 tag: "project".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn callout_triggers_offer_types_and_metadata_words() {
+        let index = vault();
+        let all = labels(&index, "[!");
+        assert!(all.iter().any(|label| label == "note"));
+        assert!(all.iter().any(|label| label == "warning"));
+        let typed = labels(&index, "[!ti");
+        assert!(typed.iter().any(|label| label == "tip"));
+        let words = labels(&index, "[!note|pi");
+        assert!(words.iter().any(|label| label == "pink"));
     }
 }

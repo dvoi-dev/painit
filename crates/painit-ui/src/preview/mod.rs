@@ -37,6 +37,7 @@ use gpui::{
     StyledText, TextAlign, div, img, prelude::*, px,
 };
 
+use painit_core::callouts::CalloutRegistry;
 use painit_core::markdown::{
     CalloutFold, CalloutType, HighlightColor, callout_default_title, canonical_callout_type,
 };
@@ -56,7 +57,9 @@ pub mod render;
 mod tests;
 
 pub use cache::{CanvasEmbed, EmbedCache};
-pub use parse::{parse_markdown, parse_note};
+pub use parse::{
+    parse_markdown, parse_markdown_with_callouts, parse_note, parse_note_with_callouts,
+};
 
 /// Splits one pipe-table row into its cell texts, keeping escaped pipes.
 #[must_use]
@@ -281,6 +284,7 @@ pub struct ParsedMarkdown {
     /// survives a repaint but is discarded when the note is re-parsed.
     folded_callouts: Arc<Mutex<HashSet<usize>>>,
     options: ReadingOptions,
+    callouts: Arc<CalloutRegistry>,
 }
 
 impl ParsedMarkdown {
@@ -288,6 +292,12 @@ impl ParsedMarkdown {
     #[must_use]
     pub fn blocks(&self) -> &[MarkdownBlock] {
         &self.blocks
+    }
+
+    /// The Callout Studio definitions this parse was rendered with.
+    #[must_use]
+    pub fn callouts(&self) -> &CalloutRegistry {
+        &self.callouts
     }
 
     /// Returns the part of the note a `#heading` or `#^block` subpath names.
@@ -301,6 +311,7 @@ impl ParsedMarkdown {
             thematic_breaks: Vec::new(),
             folded_callouts: Arc::new(Mutex::new(HashSet::new())),
             options: self.options,
+            callouts: Arc::clone(&self.callouts),
         })
     }
 
@@ -444,6 +455,7 @@ fn blocks_text(blocks: &[MarkdownBlock]) -> String {
                     format!("{title} {body}")
                 }
             }
+            MarkdownBlock::CalloutHeading { title, .. } => inlines_text(title),
             MarkdownBlock::Table { header, rows, .. } => header
                 .iter()
                 .chain(rows.iter().flatten())
@@ -526,6 +538,15 @@ pub(crate) fn inlines_text(inlines: &[InlineSpan]) -> String {
                 }
             }
             InlineSpan::LineBreak => " ".to_owned(),
+            InlineSpan::Callout {
+                text, type_name, ..
+            } => {
+                if text.is_empty() {
+                    callout_default_title(type_name)
+                } else {
+                    text.clone()
+                }
+            }
         })
         .collect::<String>()
 }
@@ -568,6 +589,15 @@ pub(crate) fn inlines_chars(inlines: &[InlineSpan]) -> usize {
                 }
             }
             InlineSpan::LineBreak => 1,
+            InlineSpan::Callout {
+                text, type_name, ..
+            } => {
+                if text.is_empty() {
+                    callout_default_title(type_name).chars().count()
+                } else {
+                    text.chars().count()
+                }
+            }
         })
         .sum()
 }
@@ -612,6 +642,8 @@ pub enum MarkdownBlock {
     Callout {
         /// Type exactly as written.
         type_name: String,
+        /// Metadata words written after `|`, such as `pink` in `[!note|pink]`.
+        metadata: Vec<String>,
         /// Canonical type with aliases folded.
         callout_type: CalloutType,
         /// Header title, or the derived default when empty.
@@ -622,6 +654,17 @@ pub enum MarkdownBlock {
         blocks: Vec<Self>,
         /// Document ordinal used for fold state.
         index: usize,
+    },
+    /// A `## [!type] Title` heading callout, which remains a real heading.
+    CalloutHeading {
+        /// Heading level from `1` to `6`.
+        level: u8,
+        /// Type exactly as written.
+        type_name: String,
+        /// Metadata words written after `|`.
+        metadata: Vec<String>,
+        /// Header title with inline formatting.
+        title: Vec<InlineSpan>,
     },
     /// A pipe table.
     Table {
@@ -847,6 +890,15 @@ pub enum InlineSpan {
     },
     /// An HTML `<br>` line break.
     LineBreak,
+    /// An inline callout: `[!type]`, `[!type|meta]`, or `[!type]{Text}`.
+    Callout {
+        /// Type exactly as written.
+        type_name: String,
+        /// Metadata words written after `|`.
+        metadata: Vec<String>,
+        /// Visible pill text, or empty to use the definition's name.
+        text: String,
+    },
 }
 
 /// Formatting applied by an HTML tag or its inline `style` attribute.

@@ -28,6 +28,7 @@ use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap};
 
 use crate::error::PluginHostError;
 use crate::manifest::PluginDescriptor;
+use crate::secrets::PluginSecrets;
 use crate::vault::PluginVault;
 
 /// Successful WIT status code.
@@ -333,6 +334,7 @@ pub(crate) struct PluginState {
     logs: Vec<PluginLog>,
     commands: CommandRegistry,
     vault: Arc<dyn PluginVault>,
+    secrets: Arc<dyn PluginSecrets>,
     data_path: Option<PathBuf>,
     notices: Vec<String>,
     retained_bytes: usize,
@@ -353,6 +355,7 @@ impl std::fmt::Debug for PluginState {
             .field("logs", &self.logs)
             .field("commands", &self.commands)
             .field("vault", &self.vault)
+            .field("secrets", &self.secrets)
             .field("data_path", &self.data_path)
             .field("notices", &self.notices)
             .field("retained_bytes", &self.retained_bytes)
@@ -378,12 +381,31 @@ impl PluginState {
         )
     }
 
+    #[cfg(test)]
     fn with_vault(
         plugin_id: PluginId,
         granted: CapabilitySet,
         limiter: StoreLimits,
         data_path: Option<PathBuf>,
         vault: Arc<dyn PluginVault>,
+    ) -> Self {
+        Self::with_vault_and_secrets(
+            plugin_id,
+            granted,
+            limiter,
+            data_path,
+            vault,
+            Arc::new(crate::secrets::MemorySecrets::new()),
+        )
+    }
+
+    fn with_vault_and_secrets(
+        plugin_id: PluginId,
+        granted: CapabilitySet,
+        limiter: StoreLimits,
+        data_path: Option<PathBuf>,
+        vault: Arc<dyn PluginVault>,
+        secrets: Arc<dyn PluginSecrets>,
     ) -> Self {
         Self {
             plugin_id,
@@ -392,6 +414,7 @@ impl PluginState {
             logs: Vec::new(),
             commands: CommandRegistry::new(),
             vault,
+            secrets,
             data_path,
             notices: Vec::new(),
             retained_bytes: 0,
@@ -729,6 +752,21 @@ impl bindings::painit::plugin::host::Host for PluginState {
         }
     }
 
+    fn read_secret(&mut self, name: String) -> Option<String> {
+        if !self.take_host_op() {
+            return None;
+        }
+        if !self.allowed(Capability::SecretsRead) {
+            let _ = self.deny(Capability::SecretsRead);
+            return None;
+        }
+        if name.len() > MAX_PLUGIN_STRING_BYTES {
+            self.record_diagnostic("plugin secret name exceeds the byte limit");
+            return None;
+        }
+        self.secrets.read(&name)
+    }
+
     fn notice(&mut self, message: String) {
         if !self.take_host_op() {
             return;
@@ -1063,6 +1101,7 @@ impl WasmPlugin {
         grant: CapabilityGrant,
         limits: PluginLimits,
         vault: Arc<dyn PluginVault>,
+        secrets: Arc<dyn PluginSecrets>,
     ) -> Result<Self, PluginHostError> {
         let plugin_id = descriptor.id().clone();
         limits.validate()?;
@@ -1091,12 +1130,13 @@ impl WasmPlugin {
             .tables(MAX_TABLES)
             .table_elements(limits.max_table_elements)
             .build();
-        let mut state = PluginState::with_vault(
+        let mut state = PluginState::with_vault_and_secrets(
             plugin_id.clone(),
             grant.granted,
             limiter,
             Some(descriptor.directory().join("data.json")),
             vault,
+            secrets,
         );
         state.configure_budgets(
             limits.max_host_ops_per_call,
@@ -2067,6 +2107,37 @@ mod tests {
         assert_eq!(text("/blocks/0/id"), Some("block"));
         assert_eq!(text("/footnotes/0/id"), Some("n"));
         assert_eq!(state.metadata("Missing.md".into()), None);
+    }
+
+    #[test]
+    fn read_secret_requires_secrets_read() {
+        use super::bindings::painit::plugin::host::Host as _;
+
+        let secrets = Arc::new(crate::secrets::MemorySecrets::new());
+        secrets.insert("API key", "sk-test");
+        let plugin = PluginId::new("com.example.test").expect("valid plugin id");
+        let limiter = || StoreLimitsBuilder::new().build();
+        let mut state = PluginState::with_vault_and_secrets(
+            plugin.clone(),
+            CapabilitySet::new([Capability::SecretsRead]),
+            limiter(),
+            None,
+            Arc::new(MemoryVault::new()),
+            secrets.clone(),
+        );
+        assert_eq!(state.read_secret("api key".into()), Some("sk-test".into()));
+        assert_eq!(state.read_secret("Missing".into()), None);
+
+        let mut denied = PluginState::with_vault_and_secrets(
+            plugin,
+            CapabilitySet::default(),
+            limiter(),
+            None,
+            Arc::new(MemoryVault::new()),
+            secrets,
+        );
+        assert_eq!(denied.read_secret("API key".into()), None);
+        assert_eq!(denied.denied, Some(Capability::SecretsRead));
     }
 
     #[test]

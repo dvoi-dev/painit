@@ -16,6 +16,7 @@ mod error;
 mod host;
 mod io;
 mod manifest;
+mod secrets;
 mod vault;
 #[allow(
     unreachable_pub,
@@ -33,6 +34,7 @@ pub use manifest::{
     DeclarativeKind, DiscoveryReport, PluginDescriptor, PluginDiagnostic, PluginTier, discover,
     load_descriptor,
 };
+pub use secrets::{MemorySecrets, PluginSecrets};
 pub use vault::{MemoryVault, PluginVault, PluginVaultError};
 pub use wasm::{LogLevel, PluginLimits, PluginLog, PluginStatus, WasmPlugin};
 

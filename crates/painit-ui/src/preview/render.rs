@@ -63,6 +63,7 @@ fn render_parsed_markdown_scaled_with(
         active_table: None,
         embedded: None,
         options: parsed.options,
+        callouts: parsed.callouts(),
         table_scroll: true,
         table_scroll_handle: None,
     };
@@ -107,6 +108,7 @@ pub fn render_parsed_markdown_with_hover(
         active_table: None,
         embedded: None,
         options: parsed.options,
+        callouts: parsed.callouts(),
         table_scroll: true,
         table_scroll_handle: None,
     };
@@ -140,6 +142,7 @@ pub(crate) fn render_parsed_markdown_embedded(
         active_table: None,
         embedded: None,
         options: parsed.options,
+        callouts: parsed.callouts(),
         table_scroll: table_scroll.is_some(),
         table_scroll_handle: table_scroll,
     };
@@ -174,6 +177,7 @@ pub(crate) fn render_parsed_markdown_embedded_with(
         active_table: None,
         embedded: None,
         options: parsed.options,
+        callouts: parsed.callouts(),
         table_scroll: table_scroll.is_some(),
         table_scroll_handle: table_scroll,
     };
@@ -229,6 +233,7 @@ pub(crate) fn render_parsed_markdown_embedded_table_editing(
         active_table: Some(editing),
         embedded: None,
         options: parsed.options,
+        callouts: parsed.callouts(),
         table_scroll: table_scroll.is_some(),
         table_scroll_handle: table_scroll,
     };
@@ -297,6 +302,7 @@ pub fn render_hover_preview_with(
         active_table: None,
         embedded: None,
         options: parsed.options,
+        callouts: parsed.callouts(),
         table_scroll: false,
         table_scroll_handle: None,
     };
@@ -462,6 +468,8 @@ struct RenderCtx<'a> {
     /// Vault path of the embedded note being rendered.
     embedded: Option<&'a str>,
     options: ReadingOptions,
+    /// Callout Studio definitions for block, heading, and inline callouts.
+    callouts: &'a CalloutRegistry,
     /// Whether wide tables scroll horizontally instead of squeezing their
     /// columns. Live Preview tables pass a scroll handle so the editor can
     /// follow the offset; hover previews and nested embeds keep the squeezed
@@ -529,12 +537,28 @@ fn render_blocks(blocks: &[MarkdownBlock], ctx: &RenderCtx<'_>) -> AnyElement {
                 .into_any_element(),
             MarkdownBlock::Callout {
                 type_name,
+                metadata,
                 callout_type,
                 title,
                 fold,
                 blocks,
                 index,
-            } => render_callout(type_name, *callout_type, title, *fold, blocks, *index, ctx),
+            } => render_callout(
+                type_name,
+                metadata,
+                *callout_type,
+                title,
+                *fold,
+                blocks,
+                *index,
+                ctx,
+            ),
+            MarkdownBlock::CalloutHeading {
+                level,
+                type_name,
+                metadata,
+                title,
+            } => render_callout_heading(*level, type_name, metadata, title, ctx),
             MarkdownBlock::Table {
                 header,
                 alignments,
@@ -616,8 +640,13 @@ fn render_blocks(blocks: &[MarkdownBlock], ctx: &RenderCtx<'_>) -> AnyElement {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "rendering a callout threads its header, metadata, fold state, nested blocks and render context"
+)]
 fn render_callout(
     type_name: &str,
+    metadata: &[String],
     callout_type: CalloutType,
     title: &str,
     fold: Option<CalloutFold>,
@@ -626,9 +655,14 @@ fn render_callout(
     ctx: &RenderCtx<'_>,
 ) -> AnyElement {
     let &RenderCtx {
-        theme, folds, ids, ..
+        theme,
+        folds,
+        ids,
+        callouts,
+        ..
     } = ctx;
-    let color = callout_color(callout_type, theme);
+    let resolved = callouts.resolve(type_name, metadata);
+    let (color, background, body_color) = callout_palette(&resolved, callout_type, theme);
     let folded = {
         let set = folds
             .lock()
@@ -644,7 +678,7 @@ fn render_callout(
         IconName::ChevronDown
     };
     let title = if title.is_empty() {
-        callout_default_title(type_name)
+        resolved.display_name.clone()
     } else {
         title.to_owned()
     };
@@ -654,9 +688,9 @@ fn render_callout(
         .flex_col()
         .my(px(4.0))
         .rounded(px(RADIUS_M))
-        .bg(theme.panel_alt)
+        .bg(background)
         .border_1()
-        .border_color(theme.border);
+        .border_color(color.opacity(0.45));
     let mut header = div()
         .id(ids.id("callout"))
         .flex()
@@ -680,7 +714,7 @@ fn render_callout(
             window.refresh();
         })
         .child(icon(chevron, 13.0, color))
-        .child(icon(callout_icon(callout_type), 14.0, color))
+        .child(callout_icon_element(&resolved.icon, 14.0, color))
         .child(SharedString::from(title));
     header = if collapsed {
         header.rounded(px(RADIUS_M))
@@ -694,24 +728,103 @@ fn render_callout(
                 .px(px(12.0))
                 .pb(px(10.0))
                 .pt(px(2.0))
+                .text_color(body_color)
                 .child(render_blocks(blocks, &ctx.nested())),
         );
     }
     callout.into_any_element()
 }
 
-const fn callout_icon(callout_type: CalloutType) -> IconName {
-    match callout_type {
-        CalloutType::Note => IconName::Pencil,
-        CalloutType::Abstract | CalloutType::Example => IconName::FileText,
-        CalloutType::Info => IconName::Info,
-        CalloutType::Todo | CalloutType::Success => IconName::CheckCircle,
-        CalloutType::Tip => IconName::Sparkles,
-        CalloutType::Question => IconName::HelpCircle,
-        CalloutType::Warning => IconName::AlertTriangle,
-        CalloutType::Failure | CalloutType::Danger | CalloutType::Bug => IconName::AlertCircle,
-        CalloutType::Quote => IconName::Quote,
+/// Renders a `## [!type] Title` heading callout: a real heading with the
+/// callout's accent, icon, and tinted background.
+fn render_callout_heading(
+    level: u8,
+    type_name: &str,
+    metadata: &[String],
+    title: &[InlineSpan],
+    ctx: &RenderCtx<'_>,
+) -> AnyElement {
+    let theme = ctx.theme;
+    let resolved = ctx.callouts.resolve(type_name, metadata);
+    let callout_type = canonical_callout_type(type_name);
+    let (accent, background, _) = callout_palette(&resolved, callout_type, theme);
+    let (size, weight, line_height) = heading_style_scaled(level, ctx.body_size / FONT_TEXT);
+    let inline_ctx = RenderCtx {
+        body_size: size,
+        ..*ctx
+    };
+    let content = if title.is_empty() {
+        vec![
+            div()
+                .child(SharedString::from(resolved.display_name.clone()))
+                .into_any_element(),
+        ]
+    } else {
+        render_inlines(title, Some(accent), &inline_ctx)
+    };
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.0))
+        .my(px(4.0))
+        .px(px(10.0))
+        .py(px(5.0))
+        .rounded(px(RADIUS_S))
+        .bg(background)
+        .border_l(px(3.0))
+        .border_color(accent)
+        .child(callout_icon_element(&resolved.icon, size * 0.8, accent))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .text_size(px(size))
+                .line_height(px(size * line_height))
+                .font_weight(weight)
+                .text_color(accent)
+                .children(content),
+        )
+        .into_any_element()
+}
+
+/// Resolves accent, background, and body colours for one callout, falling
+/// back to the theme when a configured colour cannot be parsed.
+fn callout_palette(
+    resolved: &painit_core::callouts::ResolvedCallout,
+    callout_type: CalloutType,
+    theme: &Theme,
+) -> (Hsla, Hsla, Hsla) {
+    let fallback = callout_color(callout_type, theme);
+    let accent = crate::theme::parse_color(&resolved.colors.accent).unwrap_or(fallback);
+    let background = crate::theme::parse_color(&resolved.colors.background)
+        .unwrap_or_else(|| accent.opacity(0.14));
+    let text = resolved
+        .colors
+        .text
+        .as_deref()
+        .and_then(crate::theme::parse_color)
+        .unwrap_or(theme.foreground);
+    (accent, background, text)
+}
+
+/// Paints a callout icon by name, accepting embedded icon names and emoji.
+fn callout_icon_element(name: &str, size: f32, color: Hsla) -> AnyElement {
+    if let Some(icon_name) = IconName::from_callout_icon(name) {
+        return icon(icon_name, size, color).into_any_element();
     }
+    let trimmed = name.trim();
+    if !trimmed.is_empty() && !trimmed.is_ascii() {
+        return div()
+            .text_size(px(size))
+            .line_height(px(size))
+            .text_color(color)
+            .child(SharedString::from(trimmed.to_owned()))
+            .into_any_element();
+    }
+    icon(IconName::Pencil, size, color).into_any_element()
 }
 
 const fn callout_color(callout_type: CalloutType, theme: &Theme) -> Hsla {
@@ -2338,6 +2451,42 @@ fn render_inlines_wrapped(
             InlineSpan::LineBreak => tokens.push(InlineToken::separate(
                 div().w_full().h(px(0.0)).into_any_element(),
             )),
+            InlineSpan::Callout {
+                type_name,
+                metadata,
+                text,
+            } => {
+                let resolved = ctx.callouts.resolve(type_name, metadata);
+                let callout_type = canonical_callout_type(type_name);
+                let (accent, background, _) = callout_palette(&resolved, callout_type, theme);
+                let label = if text.is_empty() {
+                    resolved.display_name.clone()
+                } else {
+                    text.clone()
+                };
+                tokens.push(InlineToken::atomic(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(3.0))
+                        .px(px(TAG_PAD_X))
+                        .py(px(TAG_PAD_Y))
+                        .rounded(px(RADIUS_M))
+                        .bg(background)
+                        .border_1()
+                        .border_color(accent.opacity(0.45))
+                        .text_size(px(body_size * TAG_TEXT_SCALE))
+                        .text_color(accent)
+                        .child(callout_icon_element(
+                            &resolved.icon,
+                            body_size * 0.8,
+                            accent,
+                        ))
+                        .child(SharedString::from(label))
+                        .into_any_element(),
+                ));
+            }
             InlineSpan::FootnoteRef { number, .. } => tokens.push(InlineToken::atomic(
                 div()
                     .id(ids.id("footnote"))

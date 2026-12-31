@@ -113,6 +113,7 @@ a Wasm plugin's requested capabilities are granted only when you enable it
 | `ui:panel` | Render a declarative panel in the right sidebar |
 | `markdown:transform` | Transform Markdown source |
 | `keymap:override` | Supply a keymap pack (required for `kind = "keymap"`) |
+| `secrets:read` | Read secrets the user added under **Settings → Keychain** |
 
 ## Declarative extensions
 
@@ -177,6 +178,19 @@ and a 50 ms epoch watchdog. There is no lifetime fuel budget, so a plugin keeps
 working through a long session. A trap, exhausted fuel,
 epoch deadline, or denied capability quarantines the plugin with a diagnostic
 instead of taking down the window; turn it off and on again to reload it.
+
+## Keychain secrets
+
+**Settings → Keychain** stores named secrets such as API keys and passwords.
+Press **+** to add a secret with a name and value, **Edit** to change either,
+or **Delete** to remove it. Plugins never see the list: a plugin with the
+`secrets:read` capability asks for one secret by name, and receives nothing
+when the name is unknown or was not added.
+
+The keychain is kept per vault in painit's application configuration
+directory, not inside the vault, so it never syncs or commits with your notes.
+On Unix the keychain file is readable only by your user account. The list shows
+dots instead of values; press **Edit** to see and change the stored value.
 
 ### Your permission
 

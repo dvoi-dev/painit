@@ -8,6 +8,7 @@
 pub mod attachments;
 pub mod backup;
 pub mod bases;
+pub mod callouts;
 pub mod canvas;
 pub mod commands;
 pub mod composer;
@@ -19,6 +20,7 @@ pub mod git;
 pub mod graph;
 pub mod index;
 pub mod index_cache;
+pub mod keychain;
 pub mod lint;
 pub mod markdown;
 pub mod note;
@@ -47,6 +49,12 @@ pub mod workspace;
 pub use backup::{
     BACKUP_EXTENSION, BackupError, BackupSummary, RestoreSummary, ZipEntry, ZipReader, ZipWriter,
 };
+pub use callouts::{
+    CalloutColors, CalloutConfig, CalloutDefinition, CalloutError, CalloutFormat, CalloutFormats,
+    CalloutImport, CalloutMarker, CalloutPalette, CalloutRegistry, CalloutUsage, callout_types_in,
+    convert_callouts_to_plain, import_callouts, is_builtin_callout, is_valid_callout_type,
+    parse_marker, replace_callout_type, scan_callouts,
+};
 pub use conflict::{
     ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, notes_linking_into, notes_linking_to,
     plan_folder_move, plan_link_redirect, plan_rename,
@@ -70,6 +78,10 @@ pub use index::{
 pub use index_cache::{
     CacheLoadStats, CachedNote, FileFingerprint, IndexCacheSnapshot, ReconciledVault, ScannedNote,
     decode_snapshot, encode_snapshot, reconcile_notes, reconcile_notes_par,
+};
+pub use keychain::{
+    Keychain, KeychainError, MAX_SECRET_NAME_CHARS, MAX_SECRET_VALUE_BYTES, SecretEntry,
+    validate_name, validate_value,
 };
 pub use lint::{FormatOptions, FormatResult, LintIssue, LintRule, format_markdown, lint_markdown};
 pub use markdown::{

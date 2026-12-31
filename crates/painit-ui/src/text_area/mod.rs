@@ -580,6 +580,8 @@ pub struct TextArea {
     /// The width `render` laid the rows out for, until `prepaint` uses it.
     rendered_width: Option<Pixels>,
     theme: Theme,
+    /// Callout Studio definitions used by Live Preview widgets.
+    callouts: Option<std::sync::Arc<painit_core::callouts::CalloutRegistry>>,
     embed_source: Option<Rc<dyn EmbedResolver>>,
     /// Called when the pointer enters or leaves a link in Live Preview.
     link_hover: Option<LinkHoverHandler>,
@@ -677,6 +679,7 @@ impl TextArea {
             folded: Vec::new(),
             rendered_width: None,
             theme: Theme::default(),
+            callouts: None,
             embed_source: None,
             link_hover: None,
             hovered_link: None,
@@ -845,6 +848,24 @@ impl TextArea {
         if self.theme != theme {
             self.theme = theme;
             self.buffer.shaped_cache.invalidate_all();
+            self.rows = editor_widgets::Rows::default();
+            cx.notify();
+        }
+    }
+
+    /// Replaces the Callout Studio definitions Live Preview widgets use.
+    pub fn set_callouts(
+        &mut self,
+        callouts: std::sync::Arc<painit_core::callouts::CalloutRegistry>,
+        cx: &mut Context<Self>,
+    ) {
+        let changed = self
+            .callouts
+            .as_ref()
+            .is_none_or(|current| current.as_ref() != callouts.as_ref());
+        if changed {
+            self.callouts = Some(callouts);
+            self.layout.invalidate();
             self.rows = editor_widgets::Rows::default();
             cx.notify();
         }

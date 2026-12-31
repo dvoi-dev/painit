@@ -304,6 +304,71 @@ fn plugin_option_tabs_render_their_cards(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn callouts_tab_creates_edits_duplicates_imports_and_removes(cx: &mut TestAppContext) {
+    use painit_core::callouts::CalloutFormat;
+
+    use super::{CalloutField, SettingsTab};
+
+    let (view, _) = setup(cx, &[("a.md", "a\n")]);
+    view.update(cx, |view, cx| {
+        view.open_settings(cx);
+        view.settings_tab = SettingsTab::Callouts;
+        let _ = view.render_settings(cx);
+        view.create_callout("comic", cx);
+        view.apply_callout_field("comic", CalloutField::Name, "Comic relief".to_owned(), cx);
+        view.apply_callout_field("comic", CalloutField::Palette, "#ea580c".to_owned(), cx);
+        view.toggle_callout_format("comic", CalloutFormat::Inline, cx);
+        view.set_callout_fallback("comic", cx);
+        let _ = view.render_settings(cx);
+    });
+    let config = view.read_with(cx, |view, _| view.session.callout_config());
+    assert_eq!(config.fallback.as_deref(), Some("comic"));
+    let comic = config
+        .callouts
+        .iter()
+        .find(|definition| definition.id == "comic")
+        .expect("custom callout stored");
+    assert_eq!(comic.name, "Comic relief");
+    assert_eq!(comic.palette, "#ea580c");
+    assert!(!comic.formats.inline);
+
+    view.update(cx, |view, cx| {
+        view.duplicate_callout("comic", cx);
+        view.import_callout_json(
+            r##"{"callouts":{"panel":{"name":"Panel","icon":"sparkles","color":"#ea580c"}}}"##,
+            cx,
+        );
+        let _ = view.render_settings(cx);
+    });
+    let config = view.read_with(cx, |view, _| view.session.callout_config());
+    assert!(
+        config
+            .callouts
+            .iter()
+            .any(|definition| definition.id == "comic-copy")
+    );
+    assert!(
+        config
+            .callouts
+            .iter()
+            .any(|definition| definition.id == "panel")
+    );
+
+    view.update(cx, |view, cx| {
+        view.remove_callout("comic", cx);
+        view.reset_callout("comic", cx);
+        let _ = view.render_settings(cx);
+    });
+    let config = view.read_with(cx, |view, _| view.session.callout_config());
+    assert!(
+        !config
+            .callouts
+            .iter()
+            .any(|definition| definition.id == "comic")
+    );
+}
+
+#[gpui::test]
 fn command_palette_tab_pins_and_unpins_commands(cx: &mut TestAppContext) {
     use super::SettingsTab;
 
@@ -699,5 +764,95 @@ fn settings_popout_window_opens_and_closes_from_app_setting(cx: &mut TestAppCont
             view.settings_window.is_none(),
             "closing the settings window should clear its handle"
         );
+    });
+}
+
+#[gpui::test]
+fn keychain_tab_adds_edits_renames_and_removes_secrets(cx: &mut TestAppContext) {
+    use super::SettingsTab;
+
+    let (view, memory) = super::save_tests::setup_memory(cx, &[("a.md", "a\n")]);
+    view.update(cx, |view, cx| {
+        view.open_settings(cx);
+        view.settings_tab = SettingsTab::Keychain;
+        let _ = view.render_settings(cx);
+    });
+
+    view.update(cx, |view, cx| {
+        view.open_secret_dialog(None, cx);
+        assert!(matches!(
+            view.overlay,
+            Overlay::Dialog(super::DialogMode::Secret(None))
+        ));
+        view.dialog_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("API key", cx));
+        view.dialog_second_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("sk-test", cx));
+        view.submit_dialog("API key".to_owned(), cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.status, "Saved secret API key");
+        assert!(matches!(view.overlay, Overlay::Settings));
+        assert_eq!(view.session.keychain().get("API key"), Some("sk-test"));
+    });
+    assert_eq!(memory.keychain().get("API key"), Some("sk-test"));
+    view.update(cx, |view, cx| {
+        let _ = view.render_settings(cx);
+    });
+
+    view.update(cx, |view, cx| {
+        view.open_secret_dialog(Some("API key".to_owned()), cx);
+        assert_eq!(view.dialog_input.read(cx).content(), "API key");
+        assert_eq!(view.dialog_second_input.read(cx).content(), "sk-test");
+        view.dialog_second_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("sk-new", cx));
+        view.submit_dialog("API key".to_owned(), cx);
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.session.keychain().get("API key"), Some("sk-new"));
+    });
+
+    view.update(cx, |view, cx| {
+        view.open_secret_dialog(Some("API key".to_owned()), cx);
+        view.dialog_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("Token", cx));
+        view.submit_dialog("Token".to_owned(), cx);
+    });
+    view.read_with(cx, |view, _| {
+        let keychain = view.session.keychain();
+        assert_eq!(keychain.get("API key"), None);
+        assert_eq!(keychain.get("Token"), Some("sk-new"));
+        assert_eq!(keychain.secrets.len(), 1);
+    });
+    assert_eq!(memory.keychain().secrets.len(), 1);
+
+    view.update(cx, |view, cx| view.remove_secret("Token", cx));
+    view.read_with(cx, |view, _| {
+        assert!(view.session.keychain().is_empty());
+    });
+    assert!(memory.keychain().is_empty());
+}
+
+#[gpui::test]
+fn keychain_dialog_rejects_an_empty_name(cx: &mut TestAppContext) {
+    let (view, memory) = super::save_tests::setup_memory(cx, &[("a.md", "a\n")]);
+    view.update(cx, |view, cx| {
+        view.open_secret_dialog(None, cx);
+        view.dialog_second_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("value", cx));
+        view.submit_dialog(String::new(), cx);
+        assert_eq!(view.status, "Enter a name");
+    });
+    assert!(memory.keychain().is_empty());
+    view.read_with(cx, |view, _| {
+        assert!(matches!(
+            view.overlay,
+            Overlay::Dialog(super::DialogMode::Secret(None))
+        ));
     });
 }

@@ -315,6 +315,8 @@ pub enum CalloutFold {
 pub struct Callout {
     /// Type exactly as written, trimmed.
     pub callout_type: String,
+    /// Metadata words written after `|`, such as `pink` in `[!note|pink]`.
+    pub metadata: Vec<String>,
     /// Canonical kind with aliases folded.
     pub canonical_type: CalloutType,
     /// Default fold state written after the type.
@@ -1043,6 +1045,7 @@ impl BodyScanner {
         self.callouts.push(Callout {
             canonical_type: canonical_callout_type(&header.callout_type),
             callout_type: header.callout_type,
+            metadata: header.metadata,
             fold: header.fold,
             title: header.title,
             block_id,
@@ -1097,6 +1100,7 @@ impl BodyScanner {
 /// A parsed `> [!type] Title` callout header, relative to its line.
 struct CalloutHeader {
     callout_type: String,
+    metadata: Vec<String>,
     fold: Option<CalloutFold>,
     title: String,
     title_span: LinkSpan,
@@ -1127,37 +1131,21 @@ fn parse_callout_header(line: &str) -> Option<CalloutHeader> {
         return None;
     }
     let rest = line.get(offset..)?;
-    let after = rest.strip_prefix("[!")?;
-    let close = after.find(']')?;
-    let raw = after.get(..close)?;
-    if raw.is_empty() || raw.contains('[') {
-        return None;
-    }
-    let callout_type = raw.trim();
-    let mut tail = after.get(close.saturating_add(1)..)?;
-    let fold = match tail.chars().next() {
-        Some('-') => Some(CalloutFold::Collapsed),
-        Some('+') => Some(CalloutFold::Expanded),
-        _ => None,
-    };
+    let marker = crate::callouts::parse_marker(rest)?;
+    let fold = marker.fold;
     let fold_len = usize::from(fold.is_some());
-    if fold.is_some() {
-        tail = tail.get(1..)?;
-    }
+    let tail = rest.get(marker.len..)?.get(fold_len..)?;
     if !tail.is_empty() && !tail.starts_with([' ', '\t']) {
         return None;
     }
     let title_lead = tail.len().saturating_sub(tail.trim_start().len());
     let title = tail.trim();
-    let header_end = offset
-        .saturating_add(2)
-        .saturating_add(close)
-        .saturating_add(1)
-        .saturating_add(fold_len);
+    let header_end = offset.saturating_add(marker.len).saturating_add(fold_len);
     let title_start = header_end.saturating_add(title_lead);
     let title_end = title_start.saturating_add(title.len());
     Some(CalloutHeader {
-        callout_type: callout_type.to_owned(),
+        callout_type: marker.type_name,
+        metadata: marker.metadata,
         fold,
         title: title.to_owned(),
         title_span: LinkSpan {

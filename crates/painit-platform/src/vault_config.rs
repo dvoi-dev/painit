@@ -21,13 +21,14 @@ use std::path::{Path, PathBuf};
 use painit_core::PluginId;
 use painit_core::settings::{
     APP_CONFIG_FILE, APPEARANCE_CONFIG_FILE, AppConfig, AppearanceConfig, BACKLINK_FILE,
-    BOOKMARKS_FILE, BacklinkConfig, Bookmarks, COMMAND_PALETTE_FILE, COMMUNITY_PLUGINS_FILE,
-    CORE_PLUGINS_FILE, CommandPaletteConfig, ConfigError, CorePlugins, DAILY_NOTES_FILE,
-    DailyNotesConfig, FILE_RECOVERY_FILE, FileRecoveryConfig, HOTKEYS_FILE, Hotkey, Hotkeys,
-    OBSIDIAN_CONFIG_DIR, SWITCHER_FILE, SwitcherConfig, TEMPLATES_FILE, TYPES_FILE,
-    TemplatesConfig, TypesConfig, WORKSPACE_FILE, WORKSPACES_FILE, WorkspaceConfig, Workspaces,
-    ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config, parse_config_or_default, render_config,
-    replace_config, update_obsidian_workspace, write_config,
+    BOOKMARKS_FILE, BacklinkConfig, Bookmarks, CALLOUTS_FILE, COMMAND_PALETTE_FILE,
+    COMMUNITY_PLUGINS_FILE, CORE_PLUGINS_FILE, CalloutConfig, CommandPaletteConfig, ConfigError,
+    CorePlugins, DAILY_NOTES_FILE, DailyNotesConfig, FILE_RECOVERY_FILE, FileRecoveryConfig,
+    HOTKEYS_FILE, Hotkey, Hotkeys, OBSIDIAN_CONFIG_DIR, SWITCHER_FILE, SwitcherConfig,
+    TEMPLATES_FILE, TYPES_FILE, TemplatesConfig, TypesConfig, WORKSPACE_FILE, WORKSPACES_FILE,
+    WorkspaceConfig, Workspaces, ZK_PREFIXER_FILE, ZkPrefixerConfig, parse_config,
+    parse_config_or_default, render_config, replace_config, update_obsidian_workspace,
+    write_config,
 };
 
 use crate::error::PlatformError;
@@ -67,6 +68,8 @@ pub struct VaultConfig {
     pub switcher: Option<SwitcherConfig>,
     /// `types.json`, or `None` when the file is absent.
     pub types: Option<TypesConfig>,
+    /// `callouts.json`, or `None` when the file is absent.
+    pub callouts: Option<CalloutConfig>,
     /// Non-fatal parse diagnostics, one per unreadable document.
     pub diagnostics: Vec<String>,
 }
@@ -78,6 +81,10 @@ pub struct VaultConfig {
 ///
 /// Returns an error when `root` is not a valid vault or the metadata directory
 /// escapes the vault through a symlink.
+#[allow(
+    clippy::too_many_lines,
+    reason = "loading every configuration document in one place keeps the merge order visible"
+)]
 pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
     let (layout, directory) = existing_config_dir(root)?;
     let mut diagnostics = Vec::new();
@@ -157,6 +164,12 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
     );
     let types =
         load_optional_document::<TypesConfig>(&layout, &directory, TYPES_FILE, &mut diagnostics);
+    let callouts = load_optional_document::<CalloutConfig>(
+        &layout,
+        &directory,
+        CALLOUTS_FILE,
+        &mut diagnostics,
+    );
 
     Ok(VaultConfig {
         app,
@@ -174,6 +187,7 @@ pub fn load_vault_config(root: &Path) -> Result<VaultConfig, PlatformError> {
         command_palette,
         switcher,
         types,
+        callouts,
         diagnostics,
     })
 }
@@ -440,6 +454,21 @@ pub fn write_types_config(root: &Path, config: &TypesConfig) -> Result<(), Platf
     write_merged(root, TYPES_FILE, config)
 }
 
+/// Writes `callouts.json` whole, so removing a custom callout removes it from
+/// the file too.
+///
+/// # Errors
+///
+/// Returns an error when the vault metadata directory cannot be created, an
+/// existing file is not valid JSON, or the document cannot be rendered.
+pub fn write_callouts_config(root: &Path, config: &CalloutConfig) -> Result<(), PlatformError> {
+    let (layout, path) = writable_config_path(root, CALLOUTS_FILE)?;
+    let existing = read_optional_text(&layout, &path)?;
+    let rendered =
+        replace_config(existing.as_deref(), config).map_err(|error| config_error(&error))?;
+    write_atomic(&path, &rendered)
+}
+
 /// Updates `workspace.json` in the vault's configuration directory with
 /// painit's main workspace layout in Obsidian's format.
 ///
@@ -522,6 +551,9 @@ pub fn write_vault_config(root: &Path, config: &VaultConfig) -> Result<(), Platf
     }
     if let Some(types) = &config.types {
         write_types_config(root, types)?;
+    }
+    if let Some(callouts) = &config.callouts {
+        write_callouts_config(root, callouts)?;
     }
     Ok(())
 }
@@ -696,6 +728,7 @@ mod tests {
     use std::fs;
 
     use painit_core::PluginId;
+    use painit_core::callouts::{CalloutConfig, CalloutDefinition};
     use painit_core::settings::{AppConfig, AppearanceConfig};
     use tempfile::TempDir;
 
@@ -706,7 +739,8 @@ mod tests {
     use super::load_app_config;
     use super::{
         load_community_plugins, load_vault_config, write_app_config, write_appearance_config,
-        write_community_plugins, write_hotkeys_config, write_obsidian_workspace_layout,
+        write_callouts_config, write_community_plugins, write_hotkeys_config,
+        write_obsidian_workspace_layout,
     };
 
     fn vault() -> TempDir {
@@ -748,6 +782,31 @@ mod tests {
         let loaded = load_vault_config(directory.path()).expect("load configuration");
         assert_eq!(loaded.appearance.base_font_size, Some(18));
         assert_eq!(loaded.appearance.theme.as_deref(), Some("moonstone"));
+    }
+
+    #[test]
+    fn callouts_json_round_trips_and_drops_removed_definitions() {
+        let directory = vault();
+        let mut config = CalloutConfig::default();
+        config
+            .upsert_definition(CalloutDefinition {
+                id: "comic".to_owned(),
+                name: "Comic".to_owned(),
+                aliases: vec!["fun".to_owned()],
+                palette: "Red".to_owned(),
+                icon: "sparkles".to_owned(),
+                formats: Default::default(),
+            })
+            .expect("valid definition");
+        write_callouts_config(directory.path(), &config).expect("write callouts");
+        let loaded = load_vault_config(directory.path()).expect("load configuration");
+        assert_eq!(loaded.callouts, Some(config));
+
+        let mut cleared = CalloutConfig::default();
+        cleared.remove_definition("comic");
+        write_callouts_config(directory.path(), &cleared).expect("write cleared callouts");
+        let loaded = load_vault_config(directory.path()).expect("reload configuration");
+        assert_eq!(loaded.callouts, Some(cleared));
     }
 
     #[test]

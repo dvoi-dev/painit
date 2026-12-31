@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use painit_core::RefactorRule;
 
 use super::*;
-use crate::preview::{ReadingOptions, parse_note};
+use crate::preview::{ReadingOptions, parse_note_with_callouts};
 use crate::session::EditOutcome;
 
 /// Rows the Search pane lists.
@@ -677,6 +677,7 @@ impl WorkspaceView {
         collect_preview_notes(self.session.workspace(), &mut visible_notes);
         let options = self.reading_options();
         let plugins = self.session.plugin_generation();
+        let callouts = self.session.callout_registry();
         for note in visible_notes {
             let revision = self.session.note_revision(&note);
             if revision == 0 {
@@ -686,6 +687,7 @@ impl WorkspaceView {
                 cached.revision != revision
                     || cached.options != options
                     || cached.plugins != plugins
+                    || cached.parsed.callouts() != callouts.as_ref()
             });
             if needs_parse && let Some(content) = self.session.note_content(&note) {
                 let source_path = self
@@ -693,7 +695,11 @@ impl WorkspaceView {
                     .note_path(&note)
                     .map(|path| path.as_str().to_owned());
                 let transformed = self.transformed_markdown(content, source_path.as_deref());
-                let parsed = parse_note(&transformed, options);
+                let parsed = parse_note_with_callouts(
+                    &transformed,
+                    options,
+                    std::sync::Arc::clone(&callouts),
+                );
                 self.preview_cache.insert(
                     note,
                     CachedPreview {

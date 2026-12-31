@@ -46,8 +46,9 @@ use crate::panes::{
 };
 use crate::preview::{
     CanvasEmbed, EmbedCache, EmbedResolver, FootnoteSummary, LinkHandler, LinkHoverHandler,
-    ParsedMarkdown, ReadingOptions, parse_markdown, parse_note, render_hover_preview_editing,
-    render_hover_preview_with, render_parsed_markdown_hover, render_parsed_markdown_with_hover,
+    ParsedMarkdown, ReadingOptions, parse_markdown, parse_note_with_callouts,
+    render_hover_preview_editing, render_hover_preview_with, render_parsed_markdown_hover,
+    render_parsed_markdown_with_hover,
 };
 use crate::session::{
     ConflictKind, ConflictNotice, ConflictResolution, SaveMode, SaveOutcome, Session, SessionError,
@@ -102,7 +103,9 @@ mod security;
 mod settings;
 mod settings_actions;
 mod settings_appearance;
+mod settings_callouts;
 mod settings_hotkeys;
+mod settings_keychain;
 mod settings_options;
 mod settings_pages;
 mod settings_plugins;
@@ -192,9 +195,9 @@ use settings_options::{
     AppChoice, AppToggle, CanvasChoice, CanvasToggle, SettingText, SettingsTab, SwitcherToggle,
 };
 use view_state::{
-    ComposerPick, ComposerPickKind, ComposerPrompt, DialogMode, FocusTarget, InlineRename,
-    InlineRenameLocation, MenuSubmenu, OpenTarget, Overlay, PaletteAction, PaletteEntry,
-    PaletteMode, PaneFocusState, PropertyEdit, PropertyEditTarget, RefactorInputKind,
+    CalloutField, ComposerPick, ComposerPickKind, ComposerPrompt, DialogMode, FocusTarget,
+    InlineRename, InlineRenameLocation, MenuSubmenu, OpenTarget, Overlay, PaletteAction,
+    PaletteEntry, PaletteMode, PaneFocusState, PropertyEdit, PropertyEditTarget, RefactorInputKind,
     RefactorPrompt, ReplaceAllRequest, UnsavedAction,
 };
 
@@ -1340,7 +1343,12 @@ impl WorkspaceView {
             &dialog_input,
             |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
                 if let TextAreaEvent::Submitted { content } = event {
-                    this.submit_dialog(content.clone(), cx);
+                    if matches!(this.overlay, Overlay::Dialog(DialogMode::Secret(_))) {
+                        this.pending_focus = Some(FocusTarget::DialogSecond);
+                        cx.notify();
+                    } else {
+                        this.submit_dialog(content.clone(), cx);
+                    }
                 }
             },
         ));
@@ -1348,7 +1356,12 @@ impl WorkspaceView {
             &dialog_second_input,
             |this: &mut Self, _entity, event: &TextAreaEvent, cx| {
                 if let TextAreaEvent::Submitted { .. } = event {
-                    this.submit_refactor_input(cx);
+                    if matches!(this.overlay, Overlay::Dialog(DialogMode::Secret(_))) {
+                        let content = this.dialog_input.read(cx).content().to_owned();
+                        this.submit_dialog(content, cx);
+                    } else {
+                        this.submit_refactor_input(cx);
+                    }
                 }
             },
         ));

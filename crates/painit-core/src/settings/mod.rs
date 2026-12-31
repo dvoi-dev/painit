@@ -42,6 +42,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use thiserror::Error;
 
+pub use crate::callouts::CalloutConfig;
 pub use app::{AppConfig, ExcludeRules, PdfExportSettings, TrashOption};
 pub use appearance::AppearanceConfig;
 pub use bookmarks::{Bookmark, Bookmarks};
@@ -132,6 +133,10 @@ pub const SWITCHER_FILE: &str = "switcher.json";
 /// File name of `types.json` inside the configuration directory: property
 /// names mapped to property types.
 pub const TYPES_FILE: &str = "types.json";
+
+/// File name of `callouts.json` inside the configuration directory: Callout
+/// Studio definitions, palettes, and fallback.
+pub const CALLOUTS_FILE: &str = "callouts.json";
 
 /// Extension of a JSON Canvas file, without the leading dot.
 pub const CANVAS_EXTENSION: &str = "canvas";

@@ -3,7 +3,9 @@ use std::path::Path;
 
 use painit_core::PluginId;
 use painit_core::settings::TrashOption;
-use painit_plugin_host::{EpochWatchdog, PluginHost, PluginLimits, PluginVault as _};
+use painit_plugin_host::{
+    EpochWatchdog, PluginHost, PluginLimits, PluginSecrets as _, PluginVault as _,
+};
 use painit_ui::backend::{PluginToggle, UiBackend as _};
 use tempfile::TempDir;
 
@@ -1164,4 +1166,30 @@ fn plugin_mutation_entry_points_wait_for_the_mutation_lock() {
         worker.join().expect("worker joined");
     }
     assert!(finished.iter().all(|done| done.load(Ordering::SeqCst)));
+}
+
+#[test]
+fn keychain_round_trips_and_feeds_plugin_secrets() {
+    let workspace = TempDir::new().expect("temporary workspace");
+    let config = TempDir::new().expect("config directory");
+    let root = workspace.path().join("vault");
+    fs::create_dir_all(&root).expect("vault root");
+    let backend = plugin_backend(workspace.path()).with_config_dir(config.path().to_path_buf());
+
+    assert!(backend.load_keychain(&root).is_empty());
+    let mut keychain = painit_core::Keychain::new();
+    keychain.set("API key", "sk-test").expect("valid secret");
+    backend
+        .save_keychain(&root, &keychain)
+        .expect("save keychain");
+    assert_eq!(backend.load_keychain(&root).get("API key"), Some("sk-test"));
+
+    let secrets = backend.plugin_secrets(Some(&root));
+    assert_eq!(secrets.read("api key"), Some("sk-test".to_owned()));
+    assert_eq!(secrets.read("missing"), None);
+    assert_eq!(backend.plugin_secrets(None).read("API key"), None);
+    assert!(
+        !root.join(".painit").exists(),
+        "the keychain must never be written into the vault"
+    );
 }

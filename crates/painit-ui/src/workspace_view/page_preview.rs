@@ -236,7 +236,11 @@ impl WorkspaceView {
 
     fn parse_page_preview(&self, content: &str, note: &NoteId) -> ParsedMarkdown {
         let transformed = self.transformed_markdown_for_note(content, note);
-        parse_note(&transformed, self.reading_options())
+        parse_note_with_callouts(
+            &transformed,
+            self.reading_options(),
+            self.session.callout_registry(),
+        )
     }
 
     fn page_preview_title(&self, target: &PagePreviewTarget) -> String {

@@ -47,6 +47,7 @@ pub(crate) struct MemoryBackend {
     pub(super) window_state: Mutex<VaultWindowState>,
     pub(super) workspace_layouts: Mutex<Vec<(serde_json::Value, Option<String>)>>,
     pub(super) settings: Mutex<VaultSettings>,
+    pub(super) keychain: Mutex<painit_core::Keychain>,
     pub(super) watcher_disabled: AtomicBool,
     pub(super) reseeded: Arc<Mutex<Vec<NotePath>>>,
     /// A note that is written the moment the vault is watched.
@@ -133,6 +134,15 @@ impl MemoryBackend {
 
     pub(crate) fn set_settings(&self, settings: VaultSettings) {
         *self.settings.lock().unwrap() = settings;
+    }
+
+    pub(crate) fn keychain(&self) -> painit_core::Keychain {
+        self.keychain.lock().unwrap().clone()
+    }
+
+    #[allow(dead_code, reason = "test helper kept for session fixtures")]
+    pub(crate) fn set_keychain(&self, keychain: painit_core::Keychain) {
+        *self.keychain.lock().unwrap() = keychain;
     }
 
     /// Configures what `install_plugin` returns in tests.
@@ -609,6 +619,19 @@ impl UiBackend for MemoryBackend {
         settings: &VaultSettings,
     ) -> Result<(), BackendError> {
         *self.settings.lock().unwrap() = settings.clone();
+        Ok(())
+    }
+
+    fn load_keychain(&self, _root: &Path) -> painit_core::Keychain {
+        self.keychain.lock().unwrap().clone()
+    }
+
+    fn save_keychain(
+        &self,
+        _root: &Path,
+        keychain: &painit_core::Keychain,
+    ) -> Result<(), BackendError> {
+        *self.keychain.lock().unwrap() = keychain.clone();
         Ok(())
     }
 
@@ -1403,6 +1426,7 @@ pub(crate) fn session_at(
             plugins: PluginCatalog::default(),
             obsidian_plugins: Vec::new(),
             settings,
+            keychain: painit_core::Keychain::default(),
             diagnostics: Vec::new(),
             cache_meta: BTreeMap::new(),
             cache_stats: CacheLoadStats::default(),

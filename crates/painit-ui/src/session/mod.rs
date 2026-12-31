@@ -16,12 +16,12 @@ use painit_core::settings::CORE_PLUGINS;
 use painit_core::text::FileText;
 use painit_core::{
     AppearanceConfig, Backlink, CacheLoadStats, ConflictError, ConflictTracker, ContentDigest,
-    Document, FileFingerprint, FullTextQuery, IndexCacheSnapshot, IndexError, Note, NoteContent,
-    NoteId, NotePath, NoteUpdate, PluginId, RenamePlan, ScannedNote, SearchDocument, SearchHit,
-    SearchIndex, SearchQuery, SearchResult, SwitcherCandidate, SwitcherItem, Tab, TabId, UiEvent,
-    UiPanel, Vault, VaultChange, VaultError, VaultId, VaultIndex, Workspace, WorkspaceError,
-    notes_linking_into, notes_linking_to, plan_folder_move, plan_rename, rank_switcher,
-    reconcile_notes_par,
+    Document, FileFingerprint, FullTextQuery, IndexCacheSnapshot, IndexError, Keychain, Note,
+    NoteContent, NoteId, NotePath, NoteUpdate, PluginId, RenamePlan, ScannedNote, SearchDocument,
+    SearchHit, SearchIndex, SearchQuery, SearchResult, SwitcherCandidate, SwitcherItem, Tab, TabId,
+    UiEvent, UiPanel, Vault, VaultChange, VaultError, VaultId, VaultIndex, Workspace,
+    WorkspaceError, notes_linking_into, notes_linking_to, plan_folder_move, plan_rename,
+    rank_switcher, reconcile_notes_par,
 };
 use rayon::prelude::*;
 use thiserror::Error;
@@ -233,6 +233,8 @@ pub struct VaultSnapshot {
     pub obsidian_plugins: Vec<ObsidianPluginManifest>,
     /// Configuration loaded from `<vault>/.painit/`.
     pub settings: VaultSettings,
+    /// Keychain loaded from the application configuration directory.
+    pub keychain: Keychain,
     /// Non-fatal notes that could not be read.
     pub diagnostics: Vec<String>,
     /// Per-note fingerprint and digest metadata from cache reconciliation.
@@ -250,6 +252,7 @@ impl std::fmt::Debug for VaultSnapshot {
             .field("plugin_count", &self.plugins.plugins.len())
             .field("obsidian_plugin_count", &self.obsidian_plugins.len())
             .field("settings_diagnostics", &self.settings.diagnostics)
+            .field("secret_count", &self.keychain.names().count())
             .field("diagnostics", &self.diagnostics)
             .field("cache_meta", &self.cache_meta)
             .field("cache_stats", &self.cache_stats)
@@ -346,6 +349,7 @@ struct VaultContext {
     conflicts: ConflictTracker,
     feed: Option<Arc<dyn ChangeFeed>>,
     settings: VaultSettings,
+    keychain: Keychain,
     search: RefCell<SearchCache>,
     /// Bumped whenever a canvas is saved or reloaded so the search cache
     /// re-reads its text cards.
@@ -947,12 +951,14 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
     let plugins = backend.discover_plugins(Some(&root), &roots);
     let obsidian_plugins = backend.obsidian_plugin_manifests(Some(&root));
     let settings = backend.load_vault_settings(&root);
+    let keychain = backend.load_keychain(&root);
     Ok(VaultSnapshot {
         vault,
         index,
         plugins,
         obsidian_plugins,
         settings,
+        keychain,
         diagnostics,
         cache_meta,
         cache_stats: stats,

@@ -207,11 +207,14 @@ pub enum Capability {
     /// Contribute keybindings that override core shortcuts.
     #[serde(rename = "keymap:override")]
     KeymapOverride,
+    /// Read named secrets from the vault keychain.
+    #[serde(rename = "secrets:read")]
+    SecretsRead,
 }
 
 impl Capability {
     /// Every capability known to this host.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::VaultRead,
         Self::VaultWrite,
         Self::IndexQuery,
@@ -219,6 +222,7 @@ impl Capability {
         Self::UiPanel,
         Self::MarkdownTransform,
         Self::KeymapOverride,
+        Self::SecretsRead,
     ];
 
     /// Returns the manifest slug (`vault:read`, and so on).
@@ -232,6 +236,7 @@ impl Capability {
             Self::UiPanel => "ui:panel",
             Self::MarkdownTransform => "markdown:transform",
             Self::KeymapOverride => "keymap:override",
+            Self::SecretsRead => "secrets:read",
         }
     }
 
@@ -1237,11 +1242,20 @@ mod tests {
 
     #[test]
     fn keymap_override_capability_is_known() {
-        assert_eq!(Capability::ALL.len(), 7);
+        assert_eq!(Capability::ALL.len(), 8);
         assert_eq!(
             Capability::from_slug("keymap:override"),
             Some(Capability::KeymapOverride)
         );
+    }
+
+    #[test]
+    fn secrets_read_capability_is_known() {
+        assert_eq!(
+            Capability::from_slug("secrets:read"),
+            Some(Capability::SecretsRead)
+        );
+        assert_eq!(Capability::SecretsRead.as_str(), "secrets:read");
     }
 
     #[test]

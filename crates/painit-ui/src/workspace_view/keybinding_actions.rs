@@ -909,7 +909,12 @@ impl WorkspaceView {
             index,
             source: &source,
         };
-        Some(suggest::suggestions(&triggered, &vault))
+        let callouts = self.session.callout_registry();
+        Some(suggest::suggestions_with_callouts(
+            &triggered,
+            &vault,
+            Some(callouts.as_ref()),
+        ))
     }
 
     /// Accepts the selected suggestion, or performs the key's normal editor

@@ -181,11 +181,106 @@ pub(super) enum DialogMode {
     EncryptFolder,
     SaveWorkspace,
     SettingText(SettingText),
+    /// Edit one field of a callout definition.
+    CalloutField {
+        /// The definition id.
+        id: String,
+        /// Which field to edit.
+        field: CalloutField,
+    },
+    /// Create a new callout definition with the entered id.
+    NewCallout,
+    /// Add a secret, or edit the value of the named existing secret.
+    Secret(Option<String>),
+    /// Choose the callout used for unknown types.
+    CalloutFallback,
+    /// Import callout JSON.
+    CalloutImport,
     InstallPlugin(Option<PluginId>),
     BackupVault,
     /// Restore a backup: the archive path once chosen, then the target folder.
     RestoreBackup(Option<String>),
     ExportVaultHtml,
+}
+
+/// One editable field of a callout definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CalloutField {
+    /// Display name.
+    Name,
+    /// Comma-separated aliases.
+    Aliases,
+    /// Palette name, metadata word, or hex colour.
+    Palette,
+    /// Icon name or emoji.
+    Icon,
+}
+
+impl CalloutField {
+    /// Label for the edit dialog and settings row.
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Name",
+            Self::Aliases => "Aliases",
+            Self::Palette => "Palette",
+            Self::Icon => "Icon",
+        }
+    }
+
+    /// Prompt for the edit dialog.
+    pub(super) const fn prompt(self) -> &'static str {
+        match self {
+            Self::Name => "Display name shown when the callout has no title",
+            Self::Aliases => "Comma-separated alternative callout ids",
+            Self::Palette => "Palette name, metadata word, or hex colour like #3B82F6",
+            Self::Icon => "Icon name like sparkles, or an emoji",
+        }
+    }
+
+    /// Current value of this field on `definition`.
+    #[must_use]
+    pub(super) fn value(self, definition: &painit_core::callouts::CalloutDefinition) -> String {
+        match self {
+            Self::Name => definition.name.clone(),
+            Self::Aliases => definition.aliases.join(", "),
+            Self::Palette => definition.palette.clone(),
+            Self::Icon => definition.icon.clone(),
+        }
+    }
+
+    /// Applies an edited value to `definition`.
+    pub(super) fn apply(
+        self,
+        definition: &mut painit_core::callouts::CalloutDefinition,
+        value: &str,
+    ) {
+        let trimmed = value.trim();
+        match self {
+            Self::Name => {
+                if !trimmed.is_empty() {
+                    definition.name = trimmed.to_owned();
+                }
+            }
+            Self::Aliases => {
+                definition.aliases = trimmed
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|alias| painit_core::callouts::is_valid_callout_type(alias))
+                    .map(str::to_owned)
+                    .collect();
+            }
+            Self::Palette => {
+                if !trimmed.is_empty() {
+                    definition.palette = trimmed.to_owned();
+                }
+            }
+            Self::Icon => {
+                if !trimmed.is_empty() {
+                    definition.icon = trimmed.to_owned();
+                }
+            }
+        }
+    }
 }
 
 /// Surface where an inline rename editor is anchored.
