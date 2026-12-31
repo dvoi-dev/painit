@@ -281,7 +281,9 @@ impl WorkspaceView {
     ) -> AnyElement {
         let theme = self.theme;
         let id = definition.id.clone();
-        let resolved = config.registry().resolve(&id, &[]);
+        let resolved = config
+            .registry()
+            .resolve_for(&id, &[], crate::theme::is_dark_theme(&theme));
         let accent = crate::theme::parse_color(&resolved.colors.accent).unwrap_or(theme.primary);
         let aliases = if definition.aliases.is_empty() {
             "no aliases".to_owned()
