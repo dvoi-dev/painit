@@ -635,6 +635,13 @@ fn relative_luminance(color: Hsla) -> f32 {
     0.0722_f32.mul_add(b, 0.7152_f32.mul_add(g, 0.2126 * r))
 }
 
+/// Whether the theme's background is dark, using the same luminance
+/// threshold as accent contrast selection.
+#[must_use]
+pub fn is_dark_theme(theme: &Theme) -> bool {
+    relative_luminance(theme.background) < 0.179
+}
+
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,

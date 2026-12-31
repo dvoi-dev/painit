@@ -396,6 +396,21 @@ fn block_callouts_carry_metadata_words() {
 }
 
 #[test]
+fn callout_marker_followed_by_link_syntax_stays_a_link() {
+    let parsed = parse_markdown("[!note](https://example.com)\n");
+    let Some(MarkdownBlock::Paragraph { inlines }) = parsed.blocks().first() else {
+        panic!("paragraph expected");
+    };
+    assert_eq!(
+        inlines,
+        &[InlineSpan::Link {
+            text: "!note".to_owned(),
+            url: "https://example.com".to_owned(),
+        }]
+    );
+}
+
+#[test]
 fn preview_uses_configured_callout_registry() {
     let mut config = painit_core::callouts::CalloutConfig::default();
     config

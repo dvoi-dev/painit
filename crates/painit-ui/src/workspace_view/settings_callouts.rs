@@ -137,7 +137,7 @@ impl WorkspaceView {
             .iter()
             .enumerate()
             .map(|(index, palette)| {
-                let colors = palette.colors(false);
+                let colors = palette.colors(crate::theme::is_dark_theme(&theme));
                 let accent = crate::theme::parse_color(&colors.accent).unwrap_or(theme.primary);
                 let swatch = div()
                     .flex_shrink_0()
@@ -468,6 +468,12 @@ impl WorkspaceView {
     ) {
         match self.session.update_callout_config(config) {
             Ok(()) => {
+                let callouts = self.session.callout_registry();
+                self.editor.update(cx, |area, cx| {
+                    area.set_callouts(std::sync::Arc::clone(&callouts), cx);
+                });
+                self.page_preview_editor
+                    .update(cx, |area, cx| area.set_callouts(callouts, cx));
                 self.refresh_preview_cache();
                 self.status = message.to_owned();
             }

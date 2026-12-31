@@ -661,7 +661,7 @@ fn render_callout(
         callouts,
         ..
     } = ctx;
-    let resolved = callouts.resolve(type_name, metadata);
+    let resolved = callouts.resolve_for(type_name, metadata, crate::theme::is_dark_theme(theme));
     let (color, background, body_color) = callout_palette(&resolved, callout_type, theme);
     let folded = {
         let set = folds
@@ -745,7 +745,9 @@ fn render_callout_heading(
     ctx: &RenderCtx<'_>,
 ) -> AnyElement {
     let theme = ctx.theme;
-    let resolved = ctx.callouts.resolve(type_name, metadata);
+    let resolved =
+        ctx.callouts
+            .resolve_for(type_name, metadata, crate::theme::is_dark_theme(theme));
     let callout_type = canonical_callout_type(type_name);
     let (accent, background, _) = callout_palette(&resolved, callout_type, theme);
     let (size, weight, line_height) = heading_style_scaled(level, ctx.body_size / FONT_TEXT);
@@ -2456,7 +2458,11 @@ fn render_inlines_wrapped(
                 metadata,
                 text,
             } => {
-                let resolved = ctx.callouts.resolve(type_name, metadata);
+                let resolved = ctx.callouts.resolve_for(
+                    type_name,
+                    metadata,
+                    crate::theme::is_dark_theme(theme),
+                );
                 let callout_type = canonical_callout_type(type_name);
                 let (accent, background, _) = callout_palette(&resolved, callout_type, theme);
                 let label = if text.is_empty() {

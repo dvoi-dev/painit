@@ -162,7 +162,7 @@ impl CalloutFormat {
 }
 
 /// Which formats a callout definition is offered in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CalloutFormats {
     /// `> [!type]` block callouts.
     #[serde(default = "default_true")]
@@ -202,7 +202,7 @@ impl CalloutFormats {
 }
 
 /// The three colours a callout style paints with.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CalloutColors {
     /// Accent colour: border, icons, and title text.
     pub accent: String,
@@ -232,7 +232,7 @@ impl CalloutColors {
 }
 
 /// One callout colour palette and the metadata words that select it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CalloutPalette {
     /// Display name, such as `Comic red`.
     pub name: String,
@@ -277,7 +277,7 @@ impl CalloutPalette {
 }
 
 /// One callout type: its id, aliases, palette, icon, and formats.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct CalloutDefinition {
     /// The type written after `[!`, such as `example`.
     pub id: String,
@@ -735,7 +735,7 @@ pub struct ResolvedCallout {
 }
 
 /// Runtime callout definitions and palettes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CalloutRegistry {
     definitions: Vec<CalloutDefinition>,
     palettes: Vec<CalloutPalette>,
@@ -804,11 +804,18 @@ impl CalloutRegistry {
 
     /// Resolves a written type and its metadata words into colours and icon.
     #[must_use]
+    pub fn resolve(&self, type_name: &str, metadata: &[String]) -> ResolvedCallout {
+        self.resolve_for(type_name, metadata, true)
+    }
+
+    /// Resolves a written type and its metadata words for a dark or light
+    /// surface, selecting a palette's dark colours when it defines them.
+    #[must_use]
     #[allow(
         clippy::option_if_let_else,
         reason = "the definition and fallback tuples read clearer as a match than nested map_or_else"
     )]
-    pub fn resolve(&self, type_name: &str, metadata: &[String]) -> ResolvedCallout {
+    pub fn resolve_for(&self, type_name: &str, metadata: &[String], dark: bool) -> ResolvedCallout {
         let written = type_name.trim();
         let definition = self.definition(written);
         let known = definition.is_some();
@@ -848,7 +855,7 @@ impl CalloutRegistry {
                     CalloutColors::from_accent(&accent)
                 })
             },
-            |palette| palette.colors(true),
+            |palette| palette.colors(dark),
         );
         for word in metadata {
             let word = word.trim();
@@ -857,7 +864,7 @@ impl CalloutRegistry {
             }
             if let Some(found) = self.palette(word) {
                 palette.clone_from(&found.name);
-                colors = found.colors(true);
+                colors = found.colors(dark);
                 break;
             }
             if let Some(accent) = hex_color_from_css(word)
@@ -1412,9 +1419,9 @@ pub fn callout_types_in(source: &str) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        CalloutConfig, CalloutDefinition, CalloutFormat, CalloutRegistry,
-        convert_callouts_to_plain, import_callouts, parse_marker, replace_callout_type,
-        scan_callouts,
+        CalloutColors, CalloutConfig, CalloutDefinition, CalloutFormat, CalloutFormats,
+        CalloutPalette, CalloutRegistry, convert_callouts_to_plain, import_callouts, parse_marker,
+        replace_callout_type, scan_callouts,
     };
 
     #[test]
@@ -1467,6 +1474,49 @@ mod tests {
         assert!(!registry.resolve("warning", &[]).known);
         config.reset_definition("warning");
         assert!(config.registry().resolve("warning", &[]).known);
+    }
+
+    #[test]
+    fn palettes_choose_light_or_dark_colours() {
+        let mut config = CalloutConfig::default();
+        config.palettes.push(CalloutPalette {
+            name: "Comic".to_owned(),
+            words: vec!["comic".to_owned()],
+            accent: "#111111".to_owned(),
+            background: "#ffffff".to_owned(),
+            text: None,
+            dark: Some(CalloutColors {
+                accent: "#eeeeee".to_owned(),
+                background: "#000000".to_owned(),
+                text: None,
+            }),
+        });
+        config
+            .upsert_definition(CalloutDefinition {
+                id: "comic".to_owned(),
+                name: "Comic".to_owned(),
+                aliases: Vec::new(),
+                palette: "Comic".to_owned(),
+                icon: "sparkles".to_owned(),
+                formats: CalloutFormats::default(),
+            })
+            .expect("valid definition");
+        let registry = config.registry();
+        assert_eq!(
+            registry.resolve_for("comic", &[], false).colors.accent,
+            "#111111"
+        );
+        assert_eq!(
+            registry.resolve_for("comic", &[], true).colors.accent,
+            "#eeeeee"
+        );
+        assert_eq!(
+            registry
+                .resolve_for("note", &["comic".to_owned()], false)
+                .colors
+                .accent,
+            "#111111"
+        );
     }
 
     #[test]

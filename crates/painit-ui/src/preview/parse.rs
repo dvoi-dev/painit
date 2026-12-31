@@ -998,6 +998,9 @@ fn parse_inlines_ctx(text: &str, footnotes: &mut Footnotes) -> Vec<InlineSpan> {
 
         if rest.starts_with("[!")
             && let Some(marker) = painit_core::callouts::parse_marker(rest)
+            && !rest
+                .get(marker.len..)
+                .is_some_and(|after| after.starts_with('('))
         {
             let mut consumed = marker.len;
             let after = rest.get(marker.len..).unwrap_or_default();

@@ -25,6 +25,7 @@
 )]
 
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -714,10 +715,11 @@ fn parsed_source(source: &str) -> ParsedMarkdown {
 }
 
 fn parsed_source_with(source: &str, callouts: Option<&Arc<CalloutRegistry>>) -> ParsedMarkdown {
-    static CACHE: OnceLock<Mutex<HashMap<(String, usize), ParsedMarkdown>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<HashMap<(String, u64), ParsedMarkdown>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let registry_id = callouts.map_or(0, |registry| Arc::as_ptr(registry) as usize);
-    let key = (source.to_owned(), registry_id);
+    let mut hasher = DefaultHasher::new();
+    callouts.hash(&mut hasher);
+    let key = (source.to_owned(), hasher.finish());
     let cached = {
         let guard = cache
             .lock()
