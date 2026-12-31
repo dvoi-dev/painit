@@ -856,3 +856,43 @@ fn keychain_dialog_rejects_an_empty_name(cx: &mut TestAppContext) {
         ));
     });
 }
+
+#[gpui::test]
+fn keychain_rename_onto_an_existing_name_is_rejected(cx: &mut TestAppContext) {
+    let (view, memory) = super::save_tests::setup_memory(cx, &[("a.md", "a\n")]);
+    view.update(cx, |view, cx| {
+        for (name, value) in [("First", "one"), ("Second", "two")] {
+            view.open_secret_dialog(None, cx);
+            view.dialog_input
+                .clone()
+                .update(cx, |input, cx| input.load_content(name, cx));
+            view.dialog_second_input
+                .clone()
+                .update(cx, |input, cx| input.load_content(value, cx));
+            view.submit_dialog(name.to_owned(), cx);
+        }
+    });
+    view.update(cx, |view, cx| {
+        view.open_secret_dialog(Some("First".to_owned()), cx);
+        view.dialog_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("second", cx));
+        view.dialog_second_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("changed", cx));
+        view.submit_dialog("second".to_owned(), cx);
+        assert_eq!(view.status, "A secret named second already exists");
+    });
+    view.read_with(cx, |view, _| {
+        let keychain = view.session.keychain();
+        assert_eq!(keychain.secrets.len(), 2);
+        assert_eq!(keychain.get("First"), Some("one"));
+        assert_eq!(keychain.get("Second"), Some("two"));
+        assert!(matches!(
+            view.overlay,
+            Overlay::Dialog(super::DialogMode::Secret(Some(_)))
+        ));
+    });
+    let names: Vec<String> = memory.keychain().names().map(str::to_owned).collect();
+    assert_eq!(names, vec!["First", "Second"]);
+}

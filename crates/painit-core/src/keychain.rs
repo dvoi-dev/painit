@@ -5,6 +5,8 @@
 //! document in the application configuration directory, and plugins read one
 //! secret at a time through the `secrets:read` capability.
 
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -15,7 +17,7 @@ pub const MAX_SECRET_NAME_CHARS: usize = 128;
 pub const MAX_SECRET_VALUE_BYTES: usize = 16 * 1024;
 
 /// One named secret.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SecretEntry {
     /// Display name plugins pass to `read-secret`.
     pub name: String,
@@ -23,12 +25,31 @@ pub struct SecretEntry {
     pub value: String,
 }
 
+impl fmt::Debug for SecretEntry {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SecretEntry")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .finish()
+    }
+}
+
 /// All secrets added for one vault, in the order the user added them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Keychain {
     /// The secrets, each with a name unique ignoring ASCII case.
     pub secrets: Vec<SecretEntry>,
+}
+
+impl fmt::Debug for Keychain {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("Keychain")
+            .field("secrets", &self.secrets)
+            .finish()
+    }
 }
 
 impl Keychain {
@@ -253,5 +274,17 @@ mod tests {
         let mut keychain = Keychain::new();
         keychain.set("  Token  ", "t").expect("valid secret");
         assert_eq!(keychain.secrets[0].name, "Token");
+    }
+
+    #[test]
+    fn debug_output_redacts_secret_values() {
+        let mut keychain = Keychain::new();
+        keychain
+            .set("Token", "super-secret-value")
+            .expect("valid secret");
+        let debug = format!("{keychain:?}");
+        assert!(debug.contains("Token"), "{debug}");
+        assert!(!debug.contains("super-secret-value"), "{debug}");
+        assert!(format!("{:?}", keychain.secrets[0]).contains("<redacted>"));
     }
 }

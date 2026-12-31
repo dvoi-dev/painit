@@ -6,6 +6,7 @@
 //! test inserts a secret.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::sync::Mutex;
 
 /// Keychain storage visible to the capability-checked plugin imports.
@@ -17,9 +18,22 @@ pub trait PluginSecrets: std::fmt::Debug + Send + Sync {
 }
 
 /// In-memory secrets used by tests and hosts without a keychain.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct MemorySecrets {
     secrets: Mutex<BTreeMap<String, String>>,
+}
+
+impl fmt::Debug for MemorySecrets {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = self
+            .secrets
+            .lock()
+            .map_or_else(|_| Vec::new(), |secrets| secrets.keys().cloned().collect());
+        formatter
+            .debug_struct("MemorySecrets")
+            .field("names", &names)
+            .finish()
+    }
 }
 
 impl MemorySecrets {

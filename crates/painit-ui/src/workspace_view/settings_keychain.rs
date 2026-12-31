@@ -166,26 +166,40 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) {
         let mut keychain = self.session.keychain();
-        let outcome = (|| {
-            let trimmed = painit_core::keychain::validate_name(name)?;
-            painit_core::keychain::validate_value(value)?;
-            if let Some(existing) = existing
-                && !existing.eq_ignore_ascii_case(&trimmed)
-            {
-                keychain.remove(existing);
+        let trimmed = match painit_core::keychain::validate_name(name) {
+            Ok(trimmed) => trimmed,
+            Err(error) => {
+                self.status = error.to_string();
+                cx.notify();
+                return;
             }
-            keychain.set(&trimmed, value)?;
-            Ok::<String, painit_core::keychain::KeychainError>(trimmed)
-        })();
-        match outcome {
-            Ok(name) => match self.session.update_keychain(keychain) {
-                Ok(()) => {
-                    self.status = format!("Saved secret {name}");
-                    self.overlay = Overlay::Settings;
-                    self.pending_focus = Some(FocusTarget::Settings);
-                }
-                Err(error) => self.status = error.to_string(),
-            },
+        };
+        if let Err(error) = painit_core::keychain::validate_value(value) {
+            self.status = error.to_string();
+            cx.notify();
+            return;
+        }
+        if let Some(existing) = existing
+            && !existing.eq_ignore_ascii_case(&trimmed)
+        {
+            if keychain.contains(&trimmed) {
+                self.status = format!("A secret named {trimmed} already exists");
+                cx.notify();
+                return;
+            }
+            keychain.remove(existing);
+        }
+        if let Err(error) = keychain.set(&trimmed, value) {
+            self.status = error.to_string();
+            cx.notify();
+            return;
+        }
+        match self.session.update_keychain(keychain) {
+            Ok(()) => {
+                self.status = format!("Saved secret {trimmed}");
+                self.overlay = Overlay::Settings;
+                self.pending_focus = Some(FocusTarget::Settings);
+            }
             Err(error) => self.status = error.to_string(),
         }
         cx.notify();
