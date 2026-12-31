@@ -29,14 +29,49 @@ Obsidian version, and desktop-only flag. Malformed manifests are skipped.
 
 ## Installing and updating
 
-**Settings → Community plugins → Choose folder…** installs a plugin folder
-containing `plugin.toml` into `<vault>/.painit/plugins/<id>/`. Installing a
-folder whose plugin id is already installed replaces that vault-local copy,
-which is also how **Update** works on each plugin row; the update prompt
-rejects a folder that names a different plugin. Enable, disable, and
-permission prompts work the same for installed copies and manually placed
-plugins. Symlinks inside the source folder are skipped, and installs copy at
-most 1024 files or 64 MiB.
+**Settings → Community plugins → Install…** installs or updates a plugin into
+`<vault>/.painit/plugins/<id>/`. The source is a local plugin folder containing
+`plugin.toml`, a `.zip` archive with `plugin.toml` at its root or inside one
+top-level folder, or an `http(s)://` URL to such a ZIP archive. Installing a
+plugin id that is already installed replaces that vault-local copy, which is
+also how **Update** works on each plugin row; the update prompt rejects a
+source that names a different plugin. Enable, disable, and permission prompts
+work the same for installed copies and manually placed plugins. Symlinks
+inside a source folder are skipped, and installs accept at most 1024 files or
+64 MiB.
+
+The same install works without a running window:
+
+```sh
+painit plugin install [--vault <folder>] <folder|archive.zip|url>
+```
+
+`--vault` defaults to `PAINIT_VAULT`, and otherwise the current folder.
+Installing an id that is already present replaces that vault-local copy and
+prints whether the plugin was installed or updated.
+
+## Developing a plugin
+
+`painit plugin new <folder>` creates a working plugin scaffold. By default it
+creates a declarative snippets plugin; `--tier wasm` creates a WebAssembly
+plugin with a small `component.wat` source and its compiled `component.wasm`,
+while `--kind theme` or `--kind keymap` selects another declarative kind.
+`--id` and `--name` override the identifier and display name derived from the
+folder. The folder contains a README with the next steps.
+
+To develop a plugin, launch painit with its folder:
+
+```sh
+painit --dev-plugin ./my-plugin <vault>
+```
+
+Plugins from `--dev-plugin` folders are loaded straight from source, enabled
+for the session, and reloaded automatically when their files change,
+including a rebuilt Wasm component without asking for permission again. The
+flag is explicit consent for that session and can be repeated. Plugin folders
+in the vault and user roots are watched too: declarative changes reload live,
+and a Wasm plugin reloads when its new files already match a stored
+permission; otherwise it waits for **Allow** in Settings.
 
 ## The manifest
 

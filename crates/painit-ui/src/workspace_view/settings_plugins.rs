@@ -536,7 +536,7 @@ impl WorkspaceView {
         let install_card = self.settings_card(
             Some((
                 "Install plugin",
-                Some("Install or update from a local folder containing plugin.toml"),
+                Some("Install or update from a local folder, ZIP archive, or URL"),
                 None,
             )),
             vec![
@@ -576,7 +576,7 @@ impl WorkspaceView {
                     )
                     .child(self.settings_control_button(
                         "plugin-install-folder",
-                        "Choose folder…",
+                        "Install…",
                         ControlTone::Secondary,
                         cx.listener(|this, _event, _window, cx| {
                             this.open_dialog(DialogMode::InstallPlugin(None), cx);

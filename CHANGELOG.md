@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Plugin development: `painit plugin new` scaffolds declarative and Wasm plugins, `painit plugin install` and the Settings install dialog accept folders, ZIP archives, and URLs, and plugin folder changes reload live (with `--dev-plugin` reloading a development plugin without a new permission prompt).
+
 ## [0.16.11] - 2026-12-30
 
 ### Added

@@ -452,7 +452,7 @@ fn plugin_manager_install_dialog_installs_and_updates(cx: &mut TestAppContext) {
         view.settings_tab = SettingsTab::CommunityPlugins;
         view.open_dialog(DialogMode::InstallPlugin(None), cx);
         view.submit_dialog(String::new(), cx);
-        assert_eq!(view.status, "Enter a plugin folder path");
+        assert_eq!(view.status, "Enter a plugin folder, ZIP archive, or URL");
         view.submit_dialog("/tmp/nord".to_owned(), cx);
         assert_eq!(view.status, "Installing plugin...");
     });
@@ -483,7 +483,6 @@ fn plugin_manager_install_dialog_installs_and_updates(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn plugin_install_failure_runs_off_the_ui_thread_and_reports_error(cx: &mut TestAppContext) {
-    use std::path::PathBuf;
     use std::sync::Arc;
 
     use gpui::AppContext as _;
@@ -503,7 +502,7 @@ fn plugin_install_failure_runs_off_the_ui_thread_and_reports_error(cx: &mut Test
     });
 
     view.update(cx, |view, cx| {
-        view.install_plugin_from_folder(PathBuf::from("/tmp/missing"), None, cx);
+        view.install_plugin_source("/tmp/missing".to_owned(), None, cx);
         assert_eq!(view.status, "Installing plugin...");
     });
     cx.run_until_parked();
@@ -519,7 +518,6 @@ fn plugin_install_failure_runs_off_the_ui_thread_and_reports_error(cx: &mut Test
 
 #[gpui::test]
 fn newer_catalog_action_supersedes_an_in_flight_plugin_install(cx: &mut TestAppContext) {
-    use std::path::PathBuf;
     use std::sync::Arc;
 
     use gpui::AppContext as _;
@@ -546,7 +544,7 @@ fn newer_catalog_action_supersedes_an_in_flight_plugin_install(cx: &mut TestAppC
 
     let other = PluginId::new("com.example.other").expect("other plugin id");
     view.update(cx, |view, cx| {
-        view.install_plugin_from_folder(PathBuf::from("/tmp/nord"), None, cx);
+        view.install_plugin_source("/tmp/nord".to_owned(), None, cx);
         // A newer plugin action advances plugin_catalog_epoch before the first
         // background install finishes, so the install result must be dropped.
         view.toggle_plugin(other, PluginToggle::Enable, cx);
@@ -555,6 +553,51 @@ fn newer_catalog_action_supersedes_an_in_flight_plugin_install(cx: &mut TestAppC
 
     view.read_with(cx, |view, _| {
         assert_eq!(view.status, "Enabled plugin com.example.other");
+    });
+}
+
+#[gpui::test]
+fn rediscovered_plugin_catalog_replaces_the_loaded_plugins(cx: &mut TestAppContext) {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+    use painit_core::{CapabilitySet, PluginId};
+
+    use super::WorkspaceView;
+    use crate::backend::{PluginCatalog, PluginSummary, PluginTier, UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+
+    let (memory, session) = session_with(&[("a.md", "a\n")], VaultSettings::default());
+    memory.disable_watcher();
+    let id = PluginId::new("com.example.nord").expect("plugin id");
+    memory.set_plugin_catalog(PluginCatalog {
+        plugins: vec![PluginSummary {
+            id: id.clone(),
+            name: "Nord Theme".to_owned(),
+            version: "1.0.0".to_owned(),
+            tier: PluginTier::Declarative,
+            kind: Some("theme".to_owned()),
+            description: None,
+            capabilities: CapabilitySet::default(),
+            enabled: true,
+            needs_permission: false,
+            commands: Vec::new(),
+            details: vec!["background = #111111".to_owned()],
+            diagnostics: Vec::new(),
+        }],
+        diagnostics: Vec::new(),
+    });
+    let backend: Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view
+    });
+    view.update(cx, WorkspaceView::reload_plugins_from_disk);
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.session.plugins().plugins.len(), 1);
+        assert!(view.session.plugins().plugin(&id).is_some());
     });
 }
 

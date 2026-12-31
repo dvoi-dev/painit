@@ -9312,10 +9312,16 @@ Used by:
     Authors: Stjepan Glavina <stjepang@gmail.com>;
   wasm-encoder 0.263.0 - https://crates.io/api/v1/crates/wasm-encoder/0.263.0/download
     Authors: Nick Fitzgerald <fitzgen@gmail.com>;
+  wasm-encoder 0.264.0 - https://crates.io/api/v1/crates/wasm-encoder/0.264.0/download
+    Authors: Nick Fitzgerald <fitzgen@gmail.com>;
   wasm-metadata 0.263.0 - https://crates.io/api/v1/crates/wasm-metadata/0.263.0/download
   wasmparser 0.263.0 - https://crates.io/api/v1/crates/wasmparser/0.263.0/download
     Authors: Yury Delendik <ydelendik@mozilla.com>;
   wasmprinter 0.263.0 - https://crates.io/api/v1/crates/wasmprinter/0.263.0/download
+    Authors: Alex Crichton <alex@alexcrichton.com>;
+  wast 264.0.0 - https://crates.io/api/v1/crates/wast/264.0.0/download
+    Authors: Alex Crichton <alex@alexcrichton.com>;
+  wat 1.264.0 - https://crates.io/api/v1/crates/wat/1.264.0/download
     Authors: Alex Crichton <alex@alexcrichton.com>;
   wit-component 0.263.0 - https://crates.io/api/v1/crates/wit-component/0.263.0/download
     Authors: Peter Huene <peter@huene.dev>;

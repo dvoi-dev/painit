@@ -20,6 +20,12 @@ pub(super) struct PluginRuntime {
     /// restarts it against the new root.
     pub(super) wasm_roots: BTreeMap<PluginId, Option<PathBuf>>,
     pub(super) enabled: BTreeSet<PluginId>,
+    /// Development plugin ids auto-enabled for this session until the user
+    /// disables them in settings.
+    pub(super) dev_enabled: BTreeSet<PluginId>,
+    /// Development plugin ids seen at least once, so disabling one is not
+    /// undone by a later rediscovery.
+    pub(super) dev_seen: BTreeSet<PluginId>,
     pub(super) diagnostics: BTreeMap<PluginId, Vec<String>>,
 }
 
@@ -157,7 +163,6 @@ const MAX_INSTALLED_PLUGIN_BYTES: u64 = 64 * 1024 * 1024;
 /// leaves a half-written plugin behind.
 pub(super) fn install_plugin_from_folder(
     root: &Path,
-    host: &PluginHost,
     source: &Path,
     expected: Option<&PluginId>,
 ) -> Result<PluginInstall, BackendError> {
@@ -170,7 +175,7 @@ pub(super) fn install_plugin_from_folder(
             message: "Plugin folder must contain a plugin.toml manifest".to_owned(),
         });
     }
-    let report = host.discover(std::slice::from_ref(&source));
+    let report = painit_plugin_host::discover(std::slice::from_ref(&source));
     if let Some(diagnostic) = report.diagnostics().first() {
         return Err(BackendError::InvalidRequest {
             message: diagnostic.message.clone(),
@@ -261,6 +266,78 @@ pub(super) fn install_plugin_from_folder(
         name: descriptor.manifest().name.clone(),
         updated,
     })
+}
+
+/// Installs or updates a plugin from a folder, a ZIP archive, or an HTTP(S) URL.
+///
+/// A folder is validated and copied directly. A ZIP archive is extracted into a
+/// temporary folder first, then installed the same way.
+pub(crate) fn install_plugin_source(
+    root: &Path,
+    source: &str,
+    expected: Option<&PluginId>,
+) -> Result<PluginInstall, BackendError> {
+    let source = source.trim();
+    if source.is_empty() {
+        return Err(BackendError::InvalidRequest {
+            message: "Enter a plugin folder, ZIP archive, or URL".to_owned(),
+        });
+    }
+    let lower = source.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let bytes =
+            painit_platform::plugin_archive::download_plugin_zip(source).map_err(|error| {
+                match error {
+                    PlatformError::Download { message } => BackendError::InvalidRequest {
+                        message: format!("Could not download plugin archive: {message}"),
+                    },
+                    other => platform_error(other),
+                }
+            })?;
+        return install_plugin_from_zip(root, &bytes, expected);
+    }
+    let path = PathBuf::from(source);
+    if path.is_dir() {
+        return install_plugin_from_folder(root, &path, expected);
+    }
+    if !path.is_file() {
+        return Err(BackendError::InvalidRequest {
+            message: format!(
+                "Plugin source `{}` is not a folder, ZIP archive, or URL",
+                path.display()
+            ),
+        });
+    }
+    let size = std::fs::metadata(&path)
+        .map_err(|error| BackendError::Io {
+            context: "read plugin archive",
+            message: error.to_string(),
+        })?
+        .len();
+    if size > painit_platform::plugin_archive::MAX_PLUGIN_ARCHIVE_BYTES {
+        return Err(BackendError::InvalidRequest {
+            message: "Plugin archive is larger than 64 MiB".to_owned(),
+        });
+    }
+    let bytes = std::fs::read(&path).map_err(|error| BackendError::Io {
+        context: "read plugin archive",
+        message: error.to_string(),
+    })?;
+    install_plugin_from_zip(root, &bytes, expected)
+}
+
+fn install_plugin_from_zip(
+    root: &Path,
+    bytes: &[u8],
+    expected: Option<&PluginId>,
+) -> Result<PluginInstall, BackendError> {
+    let temporary = tempfile::tempdir().map_err(|error| BackendError::Io {
+        context: "create temporary plugin folder",
+        message: error.to_string(),
+    })?;
+    let extracted = painit_platform::plugin_archive::extract_plugin_zip(bytes, temporary.path())
+        .map_err(platform_error)?;
+    install_plugin_from_folder(root, &extracted.directory, expected)
 }
 
 fn copy_plugin_directory(
@@ -416,6 +493,13 @@ impl DesktopBackend {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         }
+    }
+
+    /// Whether `descriptor` lives under a `--dev-plugin` root.
+    pub(super) fn is_dev_plugin(&self, descriptor: &PluginDescriptor) -> bool {
+        self.dev_plugin_roots
+            .iter()
+            .any(|root| descriptor.directory().starts_with(root))
     }
 
     pub(super) fn plugin_mutation(&self) -> MutexGuard<'_, ()> {
@@ -609,7 +693,8 @@ impl DesktopBackend {
                 }
             };
             let permission = permission_for(&descriptor, &package);
-            if !permissions.allow(&permission) {
+            let dev_plugin = self.is_dev_plugin(&descriptor);
+            if !dev_plugin && !permissions.allow(&permission) {
                 waiting.insert(id);
                 continue;
             }
@@ -633,6 +718,28 @@ impl DesktopBackend {
             descriptors.insert(descriptor.id().clone(), descriptor.clone());
         }
 
+        // A plugin loaded from a `--dev-plugin` root is enabled the first time
+        // it is seen and stays enabled until the user disables it, even when
+        // the vault does not list it.
+        let dev_ids: Vec<PluginId> = descriptors
+            .values()
+            .filter(|descriptor| self.is_dev_plugin(descriptor))
+            .map(|descriptor| descriptor.id().clone())
+            .collect();
+        let dev_auto_enable: BTreeSet<PluginId> = {
+            let mut runtime = self.runtime();
+            let mut enabled = BTreeSet::new();
+            for id in dev_ids {
+                if runtime.dev_seen.insert(id.clone()) {
+                    runtime.dev_enabled.insert(id.clone());
+                }
+                if runtime.dev_enabled.contains(&id) {
+                    enabled.insert(id);
+                }
+            }
+            enabled
+        };
+
         let mut extra_diagnostics = Vec::new();
         let persisted: Option<BTreeSet<PluginId>> =
             vault_root.and_then(|root| match painit_platform::load_community_plugins(root) {
@@ -643,6 +750,14 @@ impl DesktopBackend {
                     None
                 }
             });
+        let wanted: Option<BTreeSet<PluginId>> =
+            if persisted.is_some() || !dev_auto_enable.is_empty() {
+                let mut wanted = persisted.clone().unwrap_or_default();
+                wanted.extend(dev_auto_enable.iter().cloned());
+                Some(wanted)
+            } else {
+                None
+            };
 
         // A plugin with the same id can come from another vault or another
         // version. Its loaded code must not outlive its descriptor.
@@ -653,7 +768,7 @@ impl DesktopBackend {
         let (waiting, restored_wasm, wasm_failures) = self.restore_wasm_plugins(
             vault_root,
             &descriptors,
-            persisted.as_ref(),
+            wanted.as_ref(),
             &mut extra_diagnostics,
         );
         failures.extend(wasm_failures);
@@ -705,9 +820,18 @@ impl DesktopBackend {
 
         // The persisted array is authoritative when it exists; without it,
         // declarative packs other than keymaps keep their opt-out default.
-        runtime.enabled = persisted.map_or_else(
+        // Development plugins auto-enabled above also count as enabled.
+        let loaded = |id: &PluginId| {
+            descriptors
+                .get(id)
+                .is_some_and(|descriptor| match descriptor.tier() {
+                    HostTier::Declarative => runtime.declarative.contains_key(id),
+                    HostTier::Wasm => runtime.wasm.contains_key(id),
+                })
+        };
+        let next_enabled: BTreeSet<PluginId> = persisted.as_ref().map_or_else(
             || {
-                descriptors
+                let mut enabled: BTreeSet<PluginId> = descriptors
                     .values()
                     .filter(|descriptor| {
                         descriptor.tier() == HostTier::Declarative
@@ -715,22 +839,20 @@ impl DesktopBackend {
                             && runtime.declarative.contains_key(descriptor.id())
                     })
                     .map(|descriptor| descriptor.id().clone())
-                    .collect()
+                    .collect();
+                enabled.extend(dev_auto_enable.iter().filter(|id| loaded(id)).cloned());
+                enabled
             },
             |enabled| {
                 enabled
-                    .into_iter()
-                    .filter(|id| {
-                        descriptors
-                            .get(id)
-                            .is_some_and(|descriptor| match descriptor.tier() {
-                                HostTier::Declarative => runtime.declarative.contains_key(id),
-                                HostTier::Wasm => runtime.wasm.contains_key(id),
-                            })
-                    })
+                    .iter()
+                    .chain(dev_auto_enable.iter())
+                    .filter(|id| loaded(id))
+                    .cloned()
                     .collect()
             },
         );
+        runtime.enabled = next_enabled;
         runtime.descriptors = descriptors.clone();
 
         let mut plugins = Vec::new();
@@ -820,10 +942,17 @@ impl DesktopBackend {
                     message: format!("plugin `{id}` was not discovered"),
                 })?
         };
+        let is_dev = self.is_dev_plugin(&descriptor);
+        if is_dev && matches!(toggle, PluginToggle::Enable) {
+            self.runtime().dev_enabled.insert(id.clone());
+        }
         match toggle {
             PluginToggle::Disable => {
                 let mut runtime = self.runtime();
                 runtime.enabled.remove(id);
+                if is_dev {
+                    runtime.dev_enabled.remove(id);
+                }
                 remove_loaded_plugin(&mut runtime, id);
             }
             PluginToggle::Enable => match descriptor.tier() {

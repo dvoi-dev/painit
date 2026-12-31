@@ -18,6 +18,31 @@ A plugin is enabled per vault through `.painit/community-plugins.json` (or the
 Settings plugin manager). Manifest changes are detected on rediscovery; a
 changed Wasm plugin asks for permission again when its capabilities changed.
 
+## Creating a plugin
+
+Run `painit plugin new my-plugin` to scaffold a declarative snippets plugin in
+`my-plugin/`. Use `--tier wasm` for a working WebAssembly component scaffold
+(`component.wat` and the compiled `component.wasm`), `--kind theme` or
+`--kind keymap` for the other declarative kinds, and `--id` / `--name` to
+override the derived identifier and display name. The folder includes a README
+with the next steps.
+
+`painit plugin install [--vault <folder>] <source>` installs or updates a
+plugin in the vault's `.painit/plugins/<id>/` folder. `<source>` is a plugin
+folder, a `.zip` archive with `plugin.toml` at the root or inside one
+top-level folder, or an `http(s)://` URL to such an archive. The Settings
+install dialog accepts the same sources.
+
+### Hot reload during development
+
+Start painit with `--dev-plugin <folder>` (repeatable) to load and enable a
+plugin straight from its source folder. painit watches the folder and reloads
+the plugin whenever its files change, including a rebuilt `.wasm`, without
+asking for permission again. The flag is explicit consent for that session.
+Plugins in the normal vault and user plugin roots are watched too: declarative
+changes reload live, and a Wasm change reloads when its new files already
+match a stored permission; otherwise it waits for **Allow** in Settings.
+
 ## Declarative plugins
 
 Declarative plugins run no code. They are validated data files for themes,
@@ -171,9 +196,10 @@ component new` and copy the resulting `.wasm` beside `plugin.toml`.
 
 ## Trying a plugin
 
-1. Open **Settings → Community plugins → Choose folder…** and pick
-   `examples/plugins/journal-snippets/`, or copy it into
-   `<vault>/.painit/plugins/` yourself.
+1. Open **Settings → Community plugins → Install…** and pick
+   `examples/plugins/journal-snippets/` (or run
+   `painit plugin install examples/plugins/journal-snippets --vault <vault>`),
+   or copy it into `<vault>/.painit/plugins/` yourself.
 2. The plugin appears in **Settings → Community plugins** with its name,
    version, and details.
 3. Enable it. Declarative packs are enabled without asking for permission;

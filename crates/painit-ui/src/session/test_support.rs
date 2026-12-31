@@ -66,6 +66,7 @@ pub(crate) struct MemoryBackend {
     pub(super) plugin_keymaps: Mutex<BTreeMap<String, Vec<PluginKeyBinding>>>,
     pub(super) plugin_snippets: Mutex<BTreeMap<String, Vec<PluginSnippet>>>,
     pub(super) plugin_install: Mutex<Option<PluginInstall>>,
+    pub(super) plugin_catalog: Mutex<PluginCatalog>,
     pub(super) markdown_transform: Mutex<Option<String>>,
     pub(super) code_block_transform: Mutex<Option<String>>,
     pub(super) plugin_notices: Mutex<Vec<String>>,
@@ -137,6 +138,11 @@ impl MemoryBackend {
     /// Configures what `install_plugin` returns in tests.
     pub(crate) fn set_plugin_install(&self, installed: PluginInstall) {
         *self.plugin_install.lock().unwrap() = Some(installed);
+    }
+
+    /// Configures the catalog that `discover_plugins` returns in tests.
+    pub(crate) fn set_plugin_catalog(&self, catalog: PluginCatalog) {
+        *self.plugin_catalog.lock().unwrap() = catalog;
     }
 
     /// Configures the CSS sheets that `plugin_css_sheets` returns in tests.
@@ -1003,7 +1009,7 @@ impl UiBackend for MemoryBackend {
     }
 
     fn discover_plugins(&self, _vault_root: Option<&Path>, _roots: &[PathBuf]) -> PluginCatalog {
-        PluginCatalog::default()
+        self.plugin_catalog.lock().unwrap().clone()
     }
 
     fn set_plugin_enabled(
@@ -1018,7 +1024,7 @@ impl UiBackend for MemoryBackend {
     fn install_plugin(
         &self,
         _vault_root: Option<&Path>,
-        _source: &Path,
+        _source: &str,
         _expected: Option<&PluginId>,
     ) -> Result<PluginInstall, BackendError> {
         self.plugin_install

@@ -558,12 +558,13 @@ impl WorkspaceView {
                 "Hex color like #3B82F6; leave empty for the theme default",
             ),
             DialogMode::SettingText(field) => (field.label(), "Leave empty to use the default"),
-            DialogMode::InstallPlugin(None) => {
-                ("Install plugin", "Path to a folder containing plugin.toml")
-            }
+            DialogMode::InstallPlugin(None) => (
+                "Install plugin",
+                "Path to a plugin folder or .zip archive, or an http(s) URL",
+            ),
             DialogMode::InstallPlugin(Some(_)) => (
                 "Update plugin",
-                "Path to a folder containing plugin.toml; an installed plugin with the same id is replaced",
+                "Path to a plugin folder or .zip archive, or an http(s) URL; an installed plugin with the same id is replaced",
             ),
             DialogMode::BackupVault => (
                 "Back up vault",

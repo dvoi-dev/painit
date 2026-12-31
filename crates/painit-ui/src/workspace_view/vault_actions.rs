@@ -249,6 +249,7 @@ impl WorkspaceView {
         }
         self.loading = true;
         self.vault_open_generation = self.vault_open_generation.wrapping_add(1);
+        self.plugin_watcher_generation = self.plugin_watcher_generation.wrapping_add(1);
         let generation = self.vault_open_generation;
         self.status = format!("Opening {}…", path.display());
         self.overlay = Overlay::None;
@@ -440,6 +441,7 @@ impl WorkspaceView {
                     self.prepare_file_tree_focus(cx);
                 }
                 self.start_watcher(cx);
+                self.start_plugin_watcher(cx);
                 self.recover_recordings(cx);
                 if !reloading && self.session.workspace().tab_count() == 0 {
                     let obsidian_layout = self

@@ -29,9 +29,10 @@ use painit_plugin_host::{
 use painit_ui::backend::{
     AppUpdateInfo, AppUpdateInstalled, AudioPlaybackStatus as UiAudioPlaybackStatus,
     AudioRecording, BackendError, ChangeFeed, DownloadedFile, ObsidianPluginManifest,
-    PluginCatalog, PluginCommand, PluginInstall, PluginKeyBinding, PluginSnippet, PluginSummary,
-    PluginTier, PluginToggle, RecordingOwner, RecoverySnapshot, ThemeDefinition, UiBackend,
-    UpdateNotes as UiUpdateNotes, VaultFingerprintScan, VaultScan, VaultSettings, VaultTheme,
+    PluginCatalog, PluginChangeFeed, PluginCommand, PluginInstall, PluginKeyBinding, PluginSnippet,
+    PluginSummary, PluginTier, PluginToggle, RecordingOwner, RecoverySnapshot, ThemeDefinition,
+    UiBackend, UpdateNotes as UiUpdateNotes, VaultFingerprintScan, VaultScan, VaultSettings,
+    VaultTheme,
 };
 
 use painit_core::ports::{VaultScanner, VaultStorage};
@@ -46,9 +47,10 @@ mod tests;
 
 use code_blocks::apply_code_block_renderers;
 use errors::{delete_trash_option, platform_error, update_error};
-use feed::WatcherFeed;
+use feed::{PluginWatcherFeed, WatcherFeed};
+use plugins::PluginRuntime;
 pub(crate) use plugins::global_plugin_root;
-use plugins::{PluginRuntime, install_plugin_from_folder};
+pub(crate) use plugins::install_plugin_source;
 
 /// What the file next to a recording says about where it belongs.
 fn owner_text(owner: &RecordingOwner) -> String {
@@ -81,6 +83,9 @@ fn ui_recording(recording: painit_platform::AudioRecording) -> AudioRecording {
 pub(crate) struct DesktopBackend {
     plugin_host: PluginHost,
     global_plugin_root: PathBuf,
+    /// Plugin folders passed with `--dev-plugin`: loaded from source, watched
+    /// for changes, and reloaded without asking for permission again.
+    dev_plugin_roots: Vec<PathBuf>,
     config_dir: Option<PathBuf>,
     /// Where the user's plugin permissions are kept. No Wasm plugin runs
     /// without it.
@@ -131,6 +136,7 @@ impl DesktopBackend {
         Self {
             plugin_host,
             global_plugin_root,
+            dev_plugin_roots: Vec::new(),
             config_dir: None,
             data_dir: None,
             index_cache: None,
@@ -139,6 +145,16 @@ impl DesktopBackend {
             vaults: Mutex::new(BTreeMap::new()),
             audio: painit_platform::AudioHost::new(std::env::temp_dir().join("painit-recordings")),
         }
+    }
+
+    /// Adds development plugin roots loaded straight from source folders.
+    #[must_use]
+    pub(crate) fn with_dev_plugins(mut self, roots: Vec<PathBuf>) -> Self {
+        self.dev_plugin_roots = roots
+            .into_iter()
+            .map(|root| std::fs::canonicalize(&root).unwrap_or(root))
+            .collect();
+        self
     }
 
     /// Configures a persistent per-vault index cache store.
@@ -733,8 +749,15 @@ impl UiBackend for DesktopBackend {
         Ok(Arc::new(WatcherFeed { watcher }))
     }
 
+    fn watch_plugins(&self, roots: &[PathBuf]) -> Result<Arc<dyn PluginChangeFeed>, BackendError> {
+        let watcher =
+            painit_platform::plugin_watcher::PluginWatcher::new(roots, Duration::from_millis(200))
+                .map_err(platform_error)?;
+        Ok(Arc::new(PluginWatcherFeed { watcher }))
+    }
+
     fn plugin_roots(&self, vault_root: Option<&Path>) -> Vec<PathBuf> {
-        let mut roots = Vec::new();
+        let mut roots = self.dev_plugin_roots.clone();
         if let Some(root) = vault_root {
             match VaultLayout::new(root) {
                 Ok(layout) => {
@@ -810,14 +833,14 @@ impl UiBackend for DesktopBackend {
     fn install_plugin(
         &self,
         vault_root: Option<&Path>,
-        source: &Path,
+        source: &str,
         expected: Option<&PluginId>,
     ) -> Result<PluginInstall, BackendError> {
         let _guard = self.plugin_mutation();
         let root = vault_root.ok_or_else(|| BackendError::InvalidRequest {
             message: "Open a vault to install plugins".to_owned(),
         })?;
-        install_plugin_from_folder(root, &self.plugin_host, source, expected)
+        install_plugin_source(root, source, expected)
     }
 
     fn run_plugin_command(&self, id: &PluginId, command: &CommandId) -> Result<(), BackendError> {

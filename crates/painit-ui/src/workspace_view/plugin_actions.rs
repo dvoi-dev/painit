@@ -435,10 +435,75 @@ impl WorkspaceView {
         cx.notify();
     }
 
-    /// Installs or updates one plugin from a local folder off the UI thread.
-    pub(super) fn install_plugin_from_folder(
+    /// Watches plugin roots and reloads the catalog when their files change.
+    pub(super) fn start_plugin_watcher(&mut self, cx: &mut Context<Self>) {
+        self.plugin_watcher_generation = self.plugin_watcher_generation.wrapping_add(1);
+        let generation = self.plugin_watcher_generation;
+        let roots = self.session.plugin_roots();
+        let Ok(feed) = self.backend.watch_plugins(&roots) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            loop {
+                let feed = Arc::clone(&feed);
+                let changed = cx
+                    .background_spawn(async move {
+                        feed.wait_changed(std::time::Duration::from_secs(30))
+                    })
+                    .await;
+                let keep_going = this
+                    .update(cx, |this, cx| {
+                        if this.plugin_watcher_generation != generation {
+                            return false;
+                        }
+                        if !changed.is_empty() {
+                            this.reload_plugins_from_disk(cx);
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Rediscovers plugins off the UI thread after their files changed.
+    pub(super) fn reload_plugins_from_disk(&mut self, cx: &mut Context<Self>) {
+        self.plugin_catalog_epoch = self.plugin_catalog_epoch.wrapping_add(1);
+        let catalog_epoch = self.plugin_catalog_epoch;
+        let roots = self.session.plugin_roots();
+        let vault_root = self.session.vault_root().map(std::path::Path::to_path_buf);
+        let backend = Arc::clone(&self.backend);
+        let task =
+            cx.background_spawn(
+                async move { backend.discover_plugins(vault_root.as_deref(), &roots) },
+            );
+        cx.spawn(async move |this, cx| {
+            let catalog = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.plugin_catalog_epoch != catalog_epoch {
+                    return;
+                }
+                this.session.finish_plugin_reload(catalog);
+                crate::bind_vault_hotkeys(cx, Some(this.session.commands()));
+                let count = this.session.plugins().plugins.len();
+                this.plugin_selection = this.plugin_selection.min(count.saturating_sub(1));
+                this.theme = Theme::from_definition(this.session.theme());
+                this.apply_theme_to_inputs(cx);
+                this.refresh_plugin_panels(PanelRefreshScope::All, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Installs or updates one plugin from a folder, ZIP archive, or URL.
+    pub(super) fn install_plugin_source(
         &mut self,
-        source: std::path::PathBuf,
+        source: String,
         expected: Option<PluginId>,
         cx: &mut Context<Self>,
     ) {
@@ -474,6 +539,7 @@ impl WorkspaceView {
                         this.apply_theme_to_inputs(cx);
                         this.refresh_plugin_panels(PanelRefreshScope::All, cx);
                         this.status = this.session.status().to_owned();
+                        this.start_plugin_watcher(cx);
                     }
                     Err(error) => {
                         this.status = error.to_string();

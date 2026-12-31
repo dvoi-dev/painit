@@ -11,6 +11,8 @@ pub(crate) mod capture;
 #[cfg(unix)]
 pub(crate) mod instance;
 pub(crate) mod mcp;
+pub(crate) mod plugin;
+pub(crate) mod plugin_scaffold;
 pub(crate) mod target;
 pub(crate) mod uri;
 pub(crate) mod vault_archive;

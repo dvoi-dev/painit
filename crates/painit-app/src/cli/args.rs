@@ -48,6 +48,7 @@ const fn alias(mut flag: Flag, alias: &'static str) -> Flag {
 
 const OPENING: &str = "Opening";
 const WINDOW: &str = "The window";
+const PLUGIN_DEV: &str = "Plugin development";
 
 /// Every flag, in help order.
 pub const FLAGS: &[Flag] = &[
@@ -77,6 +78,12 @@ pub const FLAGS: &[Flag] = &[
     ),
     alias(f("--help", None, WINDOW, "Print this help"), "-h"),
     alias(f("--version", None, WINDOW, "Print the version"), "-V"),
+    f(
+        "--dev-plugin",
+        Some("<folder>"),
+        PLUGIN_DEV,
+        "Load and enable a plugin from this folder, and reload it when its files change; repeatable",
+    ),
 ];
 
 /// Parsed command line.
@@ -90,6 +97,8 @@ pub struct Args {
     pub uri: Option<String>,
     /// A search query.
     pub search: Option<String>,
+    /// Plugin folders loaded for development and watched for changes.
+    pub dev_plugins: Vec<PathBuf>,
     /// Start a second window instead of handing over.
     pub new_window: bool,
     /// Help was requested.
@@ -104,6 +113,7 @@ impl Args {
     #[must_use]
     pub fn single_instance(&self) -> bool {
         !self.new_window
+            && self.dev_plugins.is_empty()
             && !matches!(
                 std::env::var("PAINIT_SINGLE_INSTANCE").as_deref(),
                 Ok("0" | "no" | "false")
@@ -199,6 +209,7 @@ fn assign(out: &mut Args, name: &str, value: &str, metavar: &str) -> Result<(), 
         "--note" => out.note = Some(value.to_owned()),
         "--uri" => out.uri = Some(value.to_owned()),
         "--search" => out.search = Some(value.to_owned()),
+        "--dev-plugin" => out.dev_plugins.push(PathBuf::from(value)),
         other => return Err(format!("{other} is not a value flag")),
     }
     Ok(())
@@ -267,6 +278,8 @@ pub fn usage() -> String {
     out.push_str(&super::agent::usage());
     out.push('\n');
     out.push_str(&super::vault_archive::usage());
+    out.push('\n');
+    out.push_str(&super::plugin::usage());
     out
 }
 
@@ -302,6 +315,20 @@ mod tests {
         assert_eq!(args(&["--note=Daily", "/v"]).note.as_deref(), Some("Daily"));
         assert!(args(&["/v", "--new-window"]).new_window);
         assert!(args(&["--help"]).help);
+    }
+
+    #[test]
+    fn dev_plugin_flags_are_repeatable_and_skip_handover() {
+        let parsed = args(&["--dev-plugin", "/plugins/a", "--dev-plugin=/plugins/b"]);
+        assert_eq!(
+            parsed.dev_plugins,
+            [
+                std::path::PathBuf::from("/plugins/a"),
+                std::path::PathBuf::from("/plugins/b")
+            ]
+        );
+        #[cfg(unix)]
+        assert!(!parsed.single_instance());
     }
 
     #[test]

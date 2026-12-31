@@ -52,6 +52,9 @@ fn run() -> anyhow::Result<()> {
     if let Some(result) = cli::vault_archive::run_subcommand(&raw_args) {
         return result;
     }
+    if let Some(result) = cli::plugin::run_subcommand(&raw_args) {
+        return result;
+    }
     // A restarted instance waits for the process it replaces to release the
     // single-instance socket before it can take over.
     painit_platform::wait_for_restart_parent();
@@ -138,7 +141,8 @@ fn run() -> anyhow::Result<()> {
     }
 
     let metadata = painit_core::AppMetadata::current();
-    let (config_dir, backend) = build_backend()?;
+    let dev_plugins = resolve_dev_plugins(&options.dev_plugins)?;
+    let (config_dir, backend) = build_backend(dev_plugins)?;
 
     #[cfg(unix)]
     let (requests, vault_listener, agent_queue, wakeup): (
@@ -245,7 +249,22 @@ fn vault_name(vault: &std::path::Path) -> String {
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
-fn build_backend() -> anyhow::Result<(PathBuf, Arc<dyn UiBackend>)> {
+fn resolve_dev_plugins(paths: &[PathBuf]) -> anyhow::Result<Vec<PathBuf>> {
+    paths
+        .iter()
+        .map(|path| {
+            let resolved = std::fs::canonicalize(path).with_context(|| {
+                format!("--dev-plugin folder `{}` does not exist", path.display())
+            })?;
+            if !resolved.is_dir() {
+                anyhow::bail!("--dev-plugin `{}` is not a folder", path.display());
+            }
+            Ok(resolved)
+        })
+        .collect()
+}
+
+fn build_backend(dev_plugins: Vec<PathBuf>) -> anyhow::Result<(PathBuf, Arc<dyn UiBackend>)> {
     let platform_paths = painit_platform::PlatformPaths::detect()
         .context("failed to resolve OS-standard application directories")?;
     let plugin_host = painit_plugin_host::PluginHost::new()
@@ -262,8 +281,9 @@ fn build_backend() -> anyhow::Result<(PathBuf, Arc<dyn UiBackend>)> {
     };
     let data_dir = platform_paths.data_dir();
     let global_plugins = plugin_root(platform_paths, &config_dir);
-    let mut desktop =
-        DesktopBackend::new(plugin_host, global_plugins).with_config_dir(config_dir.clone());
+    let mut desktop = DesktopBackend::new(plugin_host, global_plugins)
+        .with_config_dir(config_dir.clone())
+        .with_dev_plugins(dev_plugins);
     match data_dir {
         Ok(data_dir) => desktop = desktop.with_data_dir(data_dir),
         Err(error) => tracing::warn!(%error, "plugin permissions unavailable"),

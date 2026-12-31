@@ -35,6 +35,12 @@ impl Session {
         };
     }
 
+    /// Applies a catalog rediscovered after plugin files changed on disk.
+    pub fn finish_plugin_reload(&mut self, catalog: PluginCatalog) {
+        self.apply_plugin_catalog(catalog);
+        self.rebuild_commands();
+    }
+
     /// Runs a plugin command.
     ///
     /// # Errors

@@ -1038,13 +1038,13 @@ impl WorkspaceView {
             }
             Overlay::Dialog(DialogMode::InstallPlugin(expected)) => {
                 if value.is_empty() {
-                    self.status = "Enter a plugin folder path".to_owned();
+                    self.status = "Enter a plugin folder, ZIP archive, or URL".to_owned();
                     cx.notify();
                     return;
                 }
                 self.overlay = Overlay::Settings;
                 self.pending_focus = Some(FocusTarget::Settings);
-                self.install_plugin_from_folder(PathBuf::from(value), expected, cx);
+                self.install_plugin_source(value, expected, cx);
             }
             Overlay::Dialog(DialogMode::BackupVault) => {
                 self.start_backup_vault(value, cx);

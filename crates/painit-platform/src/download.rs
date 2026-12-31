@@ -49,7 +49,7 @@ pub fn fetch_html(url: &str) -> Result<String, PlatformError> {
     })
 }
 
-fn fetch(url: &str, limit: u64) -> Result<Download, PlatformError> {
+pub(crate) fn fetch(url: &str, limit: u64) -> Result<Download, PlatformError> {
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return Err(PlatformError::Download {

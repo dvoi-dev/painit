@@ -367,7 +367,7 @@ pub struct PluginCommand {
     pub title: String,
 }
 
-/// Result of installing or updating a plugin from a local folder.
+/// Result of installing or updating a plugin from a folder, ZIP archive, or URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginInstall {
     /// Plugin identifier from the installed manifest.
@@ -652,6 +652,13 @@ pub trait ChangeFeed: Send + Sync {
 
     /// Replaces the watcher's known-note set after a full rescan.
     fn reseed_known_notes(&self, notes: &[NotePath]);
+}
+
+/// Buffered source of plugin folder changes during development.
+pub trait PluginChangeFeed: Send + Sync {
+    /// Waits up to `timeout` for plugin files to change and returns the changed
+    /// paths. An empty list means the timeout elapsed.
+    fn wait_changed(&self, timeout: Duration) -> Vec<PathBuf>;
 }
 
 /// Clipboard formats a GUI toolkit does not expose, read from the desktop
@@ -1373,24 +1380,40 @@ pub trait UiBackend: Send + Sync + 'static {
         toggle: PluginToggle,
     ) -> Result<(), BackendError>;
 
-    /// Installs or updates a plugin from a local folder into `vault_root`.
+    /// Installs or updates a plugin into `vault_root` from a folder, a ZIP
+    /// archive, or an HTTP(S) URL.
     ///
     /// `expected` requires the folder to contain that plugin id, so an update
     /// cannot silently replace a different plugin.
     ///
     /// # Errors
     ///
-    /// Returns [`BackendError`] when no vault is open, the folder is not a
-    /// valid plugin, it names a different plugin than `expected`, or the copy
-    /// fails.
+    /// Returns [`BackendError`] when no vault is open, the source is not a
+    /// valid plugin package, it names a different plugin than `expected`, or
+    /// the copy fails.
     fn install_plugin(
         &self,
         _vault_root: Option<&Path>,
-        _source: &Path,
+        _source: &str,
         _expected: Option<&PluginId>,
     ) -> Result<PluginInstall, BackendError> {
         Err(BackendError::Unsupported {
             feature: "plugin installation",
+        })
+    }
+
+    /// Watches plugin root folders for file changes during development.
+    ///
+    /// The default returns an error so headless test backends need no
+    /// filesystem watcher.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the operating system watcher cannot be
+    /// created.
+    fn watch_plugins(&self, _roots: &[PathBuf]) -> Result<Arc<dyn PluginChangeFeed>, BackendError> {
+        Err(BackendError::Unsupported {
+            feature: "plugin watcher",
         })
     }
 

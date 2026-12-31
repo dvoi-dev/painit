@@ -118,6 +118,7 @@ fn installs_and_updates_a_plugin_from_a_folder() {
     let root = workspace.path().join("vault");
     painit_platform::VaultLayout::create(&root).expect("create vault");
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/theme");
+    let source = source.to_string_lossy().into_owned();
     let backend = plugin_backend(workspace.path());
 
     let installed = backend
@@ -154,6 +155,136 @@ fn installs_and_updates_a_plugin_from_a_folder() {
         .install_plugin(None, &source, None)
         .expect_err("no vault is rejected");
     assert!(missing.to_string().contains("Open a vault"), "{missing}");
+}
+
+#[test]
+fn installs_a_plugin_from_a_zip_archive_with_one_top_level_folder() {
+    let workspace = TempDir::new().expect("temporary workspace");
+    let root = workspace.path().join("vault");
+    painit_platform::VaultLayout::create(&root).expect("create vault");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/theme");
+    let mut writer = painit_core::backup::ZipWriter::new(Vec::new());
+    for name in ["plugin.toml", "theme.toml"] {
+        let bytes = fs::read(fixture.join(name)).expect("fixture file");
+        writer
+            .add_file(&format!("nord-theme/{name}"), &bytes)
+            .expect("add zip entry");
+    }
+    let archive = workspace.path().join("nord.zip");
+    fs::write(&archive, writer.finish().expect("finish zip")).expect("write zip");
+
+    let backend = plugin_backend(workspace.path());
+    let installed = backend
+        .install_plugin(
+            Some(&root),
+            archive.to_str().expect("utf8 archive path"),
+            None,
+        )
+        .expect("install plugin from zip");
+    assert_eq!(installed.id.as_str(), "com.example.nord");
+    assert!(
+        root.join(".painit/plugins/com.example.nord/theme.toml")
+            .is_file()
+    );
+}
+
+#[test]
+fn installs_a_plugin_from_an_http_url() {
+    use std::io::{Read as _, Write as _};
+    use std::net::TcpListener;
+
+    let workspace = TempDir::new().expect("temporary workspace");
+    let root = workspace.path().join("vault");
+    painit_platform::VaultLayout::create(&root).expect("create vault");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/theme");
+    let mut writer = painit_core::backup::ZipWriter::new(Vec::new());
+    for name in ["plugin.toml", "theme.toml"] {
+        let bytes = fs::read(fixture.join(name)).expect("fixture file");
+        writer.add_file(name, &bytes).expect("add zip entry");
+    }
+    let body = writer.finish().expect("finish zip");
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind test listener");
+    let address = listener.local_addr().expect("listener address");
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept connection");
+        let mut request = [0u8; 1024];
+        let _ = stream.read(&mut request);
+        let headers = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(headers.as_bytes());
+        let _ = stream.write_all(&body);
+        let _ = stream.flush();
+    });
+    let backend = plugin_backend(workspace.path());
+    let url = format!("http://{address}/nord.zip");
+    let installed = backend
+        .install_plugin(Some(&root), &url, None)
+        .expect("install plugin from URL");
+    server.join().expect("server thread");
+    assert_eq!(installed.id.as_str(), "com.example.nord");
+    assert!(
+        root.join(".painit/plugins/com.example.nord/theme.toml")
+            .is_file()
+    );
+}
+
+#[test]
+fn dev_plugin_auto_enables_and_reloads_changed_wasm_without_new_permission() {
+    let workspace = TempDir::new().expect("temporary workspace");
+    let root = workspace.path().join("vault");
+    painit_platform::VaultLayout::create(&root).expect("create vault");
+    let data = workspace.path().join("data");
+    let dev_dir = workspace.path().join("dev-sample");
+    fs::create_dir_all(&dev_dir).expect("create dev plugin folder");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/wasm/sample");
+    fs::copy(fixture.join("plugin.toml"), dev_dir.join("plugin.toml")).expect("copy manifest");
+    let source = fs::read_to_string(fixture.join("component.wat")).expect("sample source");
+    fs::write(
+        dev_dir.join("component.wasm"),
+        wat::parse_str(&source).expect("sample component"),
+    )
+    .expect("write component");
+
+    let backend = plugin_backend(workspace.path())
+        .with_data_dir(data)
+        .with_dev_plugins(vec![dev_dir.clone()]);
+    let roots = backend.plugin_roots(Some(&root));
+    assert_eq!(roots.first(), Some(&dev_dir));
+    let id = PluginId::new("com.example.sample").expect("plugin id");
+    let catalog = backend.discover_plugins(Some(&root), &roots);
+    let plugin = catalog.plugin(&id).expect("dev plugin discovered");
+    assert!(plugin.enabled, "dev plugin is enabled on first discovery");
+    assert!(!plugin.needs_permission);
+    assert_eq!(
+        backend.transform_markdown("hi").expect("transform"),
+        "transformed"
+    );
+
+    let reloaded = source.replace("transformed", "reloaded!!!");
+    fs::write(
+        dev_dir.join("component.wasm"),
+        wat::parse_str(&reloaded).expect("reloaded component"),
+    )
+    .expect("replace component");
+    let catalog = backend.discover_plugins(Some(&root), &roots);
+    let plugin = catalog.plugin(&id).expect("dev plugin still discovered");
+    assert!(plugin.enabled);
+    assert!(!plugin.needs_permission);
+    assert_eq!(
+        backend.transform_markdown("hi").expect("transform"),
+        "reloaded!!!",
+        "a changed dev plugin reloads automatically"
+    );
+
+    backend
+        .set_plugin_enabled(Some(&root), &id, PluginToggle::Disable)
+        .expect("disable dev plugin");
+    let catalog = backend.discover_plugins(Some(&root), &roots);
+    let plugin = catalog.plugin(&id).expect("dev plugin still discovered");
+    assert!(!plugin.enabled, "disabling a dev plugin sticks");
+    assert!(!plugin.needs_permission);
 }
 
 #[test]
@@ -1006,7 +1137,7 @@ fn plugin_mutation_entry_points_wait_for_the_mutation_lock() {
                     let _ = backend.set_plugin_enabled(Some(&root), &id, PluginToggle::Disable);
                 }
                 2 => {
-                    let _ = backend.install_plugin(Some(&root), Path::new("/does/not/exist"), None);
+                    let _ = backend.install_plugin(Some(&root), "/does/not/exist", None);
                 }
                 _ => {
                     let _ = backend.toggle_plugin_and_discover(
