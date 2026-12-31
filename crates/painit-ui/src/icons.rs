@@ -555,7 +555,7 @@ mod tests {
 
     #[test]
     fn all_icons_load_with_valid_svg_header_and_viewbox() {
-        assert_eq!(IconName::ALL.len(), 80);
+        assert_eq!(IconName::ALL.len(), 81);
         let mut seen = HashSet::new();
         for &name in IconName::ALL {
             assert!(
