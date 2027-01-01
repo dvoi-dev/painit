@@ -25,6 +25,12 @@ updates:
     open-pull-requests-limit: 3
     commit-message:
       prefix: "build"
+    ignore:
+      # gpui's Windows window API speaks windows 0.6x: painit-ui names that
+      # crate's `HWND` in the `get_raw_handle` impl it forwards to gpui, so the
+      # crate has to stay on the version the pinned gpui revision uses. Drop
+      # this ignore once gpui moves to a newer windows crate.
+      - dependency-name: "windows"
     groups:
       # The RaTeX crates share one version and must move together. A group is
       # first match wins, so this one comes before the catch-all below.
