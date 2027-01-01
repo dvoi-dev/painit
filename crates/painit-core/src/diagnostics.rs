@@ -421,18 +421,24 @@ const HTML_ATTRIBUTES: [&str; 4] = ["src", "href", "poster", "data"];
 
 fn html_attribute_targets(source: &str) -> Vec<String> {
     let mut targets = Vec::new();
-    let mut rest = source;
-    while let Some(open) = rest.find('<') {
-        rest = &rest[open + 1..];
-        let Some(close) = rest.find('>') else {
-            break;
-        };
-        let tag = &rest[..close];
-        rest = &rest[close + 1..];
-        if tag.starts_with('/') || tag.starts_with('!') {
+    let mut fences = FenceState::default();
+    for line in source.lines() {
+        if fences.consumes(line) {
             continue;
         }
-        extract_html_attribute_targets(tag, &mut targets);
+        let mut rest = line;
+        while let Some(open) = rest.find('<') {
+            rest = &rest[open + 1..];
+            let Some(close) = rest.find('>') else {
+                break;
+            };
+            let tag = &rest[..close];
+            rest = &rest[close + 1..];
+            if tag.starts_with('/') || tag.starts_with('!') {
+                continue;
+            }
+            extract_html_attribute_targets(tag, &mut targets);
+        }
     }
     targets
 }
@@ -842,6 +848,28 @@ mod tests {
         let source = "```md\n![x](ignored.png)\n```\n![a](one.png)\n[t](https://example.com/a)\n[u](<two words.png> \"title\")\n[ref](page.md#section)\n";
         let targets = markdown_link_targets(source);
         assert_eq!(targets, ["one.png", "two words.png", "page.md"]);
+    }
+
+    #[test]
+    fn html_attributes_inside_code_blocks_do_not_mark_attachments_used() {
+        let mut index = VaultIndex::new();
+        let mut contents = BTreeMap::new();
+        add_note(
+            &mut index,
+            &mut contents,
+            "notes/code.md",
+            "```html\n<img src=\"../assets/ignored.png\">\n```\n<img src=\"../assets/used.png\">\n",
+        );
+        assert!(index.insert_attachment("assets/ignored.png"));
+        assert!(index.insert_attachment("assets/used.png"));
+        let health = diagnose_vault(&index, &contents);
+        let unused: Vec<_> = health
+            .issues()
+            .iter()
+            .filter(|issue| issue.kind == DiagnosticKind::UnusedAttachment)
+            .map(|issue| issue.path.as_str())
+            .collect();
+        assert_eq!(unused, ["assets/ignored.png"]);
     }
 
     #[test]
