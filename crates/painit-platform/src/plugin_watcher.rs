@@ -335,12 +335,15 @@ fn relevant_paths(roots: &[PathBuf], event: &Event) -> Vec<PathBuf> {
 }
 
 /// Whether `path` is a plugin source change rather than private plugin data
-/// (`data.json`) or Git metadata (`.git`).
+/// (`data.json` and its atomic-write temporary) or Git metadata (`.git`).
 fn is_relevant_path(roots: &[PathBuf], path: &Path) -> bool {
     if !roots.iter().any(|root| path.starts_with(root)) {
         return false;
     }
-    if path.file_name().and_then(|name| name.to_str()) == Some("data.json") {
+    let name = path.file_name().and_then(|name| name.to_str());
+    if name == Some("data.json")
+        || name.is_some_and(|name| name.starts_with(".data.json.") && name.ends_with(".tmp"))
+    {
         return false;
     }
     !path
@@ -505,6 +508,9 @@ mod tests {
         fs::create_dir(root.join(".git")).expect("git folder");
         fs::write(root.join(".git/index"), "x").expect("git file");
         fs::write(root.join("data.json"), "{}").expect("plugin data");
+        let temporary = root.join(".data.json.1.tmp");
+        fs::write(&temporary, "{}").expect("plugin data temp file");
+        fs::rename(&temporary, root.join("data.json")).expect("replace plugin data");
         assert!(
             watcher.wait_changed(Duration::from_millis(500)).is_empty(),
             "private plugin data and git metadata must not trigger a reload"
