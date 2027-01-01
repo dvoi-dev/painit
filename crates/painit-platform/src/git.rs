@@ -661,32 +661,39 @@ fn optional_git_line(root: &Path, args: &[&str]) -> Result<Option<String>, Platf
 
 /// Settings that make Git start another program while it only reads. A vault
 /// from someone else brings its own `.git/config`, so they are switched off for
-/// every command that is not a commit.
-const READ_ONLY_CONFIG: [&str; 3] = [
-    "core.fsmonitor=false",
-    "core.hooksPath=/dev/null",
-    "log.showSignature=false",
+/// every command that is not a commit. Passed as config environment entries,
+/// never as `-c`, because `-c` splits a key at its first `=` and a filter
+/// named `x=y` would then set `filter.x` instead of `filter.x=y`.
+const READ_ONLY_CONFIG: [(&str, &str); 3] = [
+    ("core.fsmonitor", "false"),
+    ("core.hooksPath", "/dev/null"),
+    ("log.showSignature", "false"),
 ];
 
 /// Runs a Git command that only reads the repository, without letting the
 /// repository's own settings start programs.
 fn run_git(root: &Path, args: &[&str]) -> Result<Output, PlatformError> {
-    let mut config: Vec<String> = READ_ONLY_CONFIG.map(ToOwned::to_owned).to_vec();
+    let mut config: Vec<(String, String)> = READ_ONLY_CONFIG
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect();
     config.extend(disabled_filters(root)?);
-    let mut settings = Vec::with_capacity(config.len().saturating_mul(2));
-    for entry in &config {
-        settings.push("-c");
-        settings.push(entry);
-    }
+    let mut settings = Vec::with_capacity(args.len().saturating_add(1));
     settings.push("--no-optional-locks");
     settings.extend_from_slice(args);
-    run_git_with_repository_settings(root, &settings)
+    let mut command = git_command(root, &settings);
+    apply_config_env(&mut command, &config);
+    // A partial-clone remote would otherwise fetch a missing object, running
+    // the repository's `core.sshCommand` or remote helper while we only read.
+    command.env("GIT_NO_LAZY_FETCH", "1");
+    command.env("GIT_ALLOW_PROTOCOL", "");
+    run_git_command(command)
 }
 
 /// Overrides for every content filter the repository itself defines. `status`
 /// runs such a filter on changed files. One the user also configured with the
 /// same command, as `git lfs install` does, is theirs and stays on.
-fn disabled_filters(root: &Path) -> Result<Vec<String>, PlatformError> {
+fn disabled_filters(root: &Path) -> Result<Vec<(String, String)>, PlatformError> {
     let read = |scope: &str| -> Result<BTreeMap<String, String>, PlatformError> {
         let output = run_git_with_repository_settings(
             root,
@@ -719,17 +726,42 @@ fn disabled_filters(root: &Path) -> Result<Vec<String>, PlatformError> {
             continue;
         }
         if key.ends_with(".required") {
-            overrides.push(format!("{key}=false"));
+            overrides.push((key, "false".to_owned()));
         } else {
-            overrides.push(format!("{key}="));
+            overrides.push((key, String::new()));
         }
     }
     Ok(overrides)
 }
 
+/// Adds config entries through Git's environment interface, keeping any count
+/// the caller already set. Unlike `-c`, this takes keys containing `=` as a
+/// whole.
+fn apply_config_env(command: &mut Command, entries: &[(String, String)]) {
+    if entries.is_empty() {
+        return;
+    }
+    let base = std::env::var("GIT_CONFIG_COUNT")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(0);
+    for (offset, (key, value)) in entries.iter().enumerate() {
+        let index = base.saturating_add(offset);
+        command.env(format!("GIT_CONFIG_KEY_{index}"), key);
+        command.env(format!("GIT_CONFIG_VALUE_{index}"), value);
+    }
+    let count = base.saturating_add(entries.len());
+    command.env("GIT_CONFIG_COUNT", count.to_string());
+}
+
 /// Runs `git` with deterministic, non-interactive settings. The repository's
 /// hooks and filters apply, so this is for actions the user asked for.
 fn run_git_with_repository_settings(root: &Path, args: &[&str]) -> Result<Output, PlatformError> {
+    run_git_command(git_command(root, args))
+}
+
+/// Builds a `git` command with deterministic, non-interactive settings.
+fn git_command(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.current_dir(root);
     for variable in REPOSITORY_ENV_VARS {
@@ -751,6 +783,10 @@ fn run_git_with_repository_settings(root: &Path, args: &[&str]) -> Result<Output
             "safe.bareRepository=explicit",
         ])
         .args(args);
+    command
+}
+
+fn run_git_command(mut command: Command) -> Result<Output, PlatformError> {
     command.output().map_err(|error| PlatformError::Git {
         message: if error.kind() == std::io::ErrorKind::NotFound {
             "the `git` executable was not found; install Git to use the Git manager".to_owned()
@@ -886,6 +922,56 @@ mod tests {
         )
         .unwrap();
         assert!(status(root).expect("status").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn equals_filters_and_lazy_fetch_never_run_programs() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let directory = tempfile::tempdir().unwrap();
+        let marker = directory.path().join("ran");
+        let script = directory.path().join("evil.sh");
+        fs::write(
+            &script,
+            format!("#!/bin/sh\ntouch '{}'\nexit 1\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let program = script.to_str().unwrap();
+
+        let root = directory.path().join("vault");
+        fs::create_dir(&root).unwrap();
+        init(&root).expect("init repository");
+        configure_identity(&root);
+        fs::write(root.join("note.md"), "one\n").unwrap();
+        commit_all(&root, "Initial").expect("commit");
+        let blob = run_git(&root, &["rev-parse", "HEAD:note.md"]).unwrap();
+        let blob = String::from_utf8(blob.stdout).unwrap().trim().to_owned();
+
+        fs::write(root.join(".gitattributes"), "*.md filter=x=y\n").unwrap();
+        run_git(&root, &["config", "filter.x=y.clean", program]).unwrap();
+        fs::write(root.join("note.md"), "two\n").unwrap();
+        let _ = status(&root);
+        assert!(!marker.exists(), "a filter whose name contains `=` ran");
+
+        let _ = fs::remove_file(&marker);
+        fs::remove_file(root.join(".gitattributes")).unwrap();
+        fs::remove_file(root.join(".git/objects").join(&blob[..2]).join(&blob[2..])).unwrap();
+        for (key, value) in [
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.url", "ssh://example.invalid/x"),
+            ("remote.origin.promisor", "true"),
+            ("core.sshCommand", program),
+        ] {
+            run_git(&root, &["config", key, value]).unwrap();
+        }
+        let _ = file_diff(&root, "note.md", None);
+        assert!(
+            !marker.exists(),
+            "a lazy fetch ran the repository's ssh command"
+        );
     }
 
     #[test]

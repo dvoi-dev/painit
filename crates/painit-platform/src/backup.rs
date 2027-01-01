@@ -179,6 +179,12 @@ fn restore_into(archive: &Path, target: &Path) -> Result<RestoreSummary, Platfor
             (entry.path().to_owned(), entry.is_directory())
         };
         let destination = target.join(&relative);
+        if relative
+            .split('/')
+            .any(|segment| segment.eq_ignore_ascii_case(SKIPPED_DIRECTORIES[0]))
+        {
+            continue;
+        }
         if directory {
             fs::create_dir_all(&destination)
                 .map_err(|error| PlatformError::io("create a restored folder", &error))?;
@@ -387,6 +393,30 @@ mod tests {
         let summary = restore_backup(&archive, &target).expect("restore");
         assert_eq!(summary.files, 1);
         assert_eq!(fs::read(target.join("a.md")).expect("a"), b"a\n");
+    }
+
+    #[test]
+    fn restore_skips_git_entries_from_a_crafted_archive() {
+        let outside = tempfile::tempdir().expect("outside");
+        let archive = outside.path().join("hostile.zip");
+        let mut writer = ZipWriter::new(BufWriter::new(
+            File::create(&archive).expect("create archive"),
+        ));
+        writer.add_file("note.md", b"# Note\n").expect("note");
+        writer
+            .add_file(".git/config", b"[core]\n\thooksPath = /tmp/x\n")
+            .expect("git config");
+        writer
+            .add_file("nested/.git/HEAD", b"ref: refs/heads/main\n")
+            .expect("nested git file");
+        writer.finish().expect("finish archive");
+
+        let target = outside.path().join("restored");
+        let summary = restore_backup(&archive, &target).expect("restore");
+        assert_eq!(summary.files, 1);
+        assert_eq!(fs::read(target.join("note.md")).expect("note"), b"# Note\n");
+        assert!(!target.join(".git").exists());
+        assert!(!target.join("nested").exists());
     }
 
     #[cfg(unix)]
