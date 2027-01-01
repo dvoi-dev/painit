@@ -693,11 +693,11 @@ const DAYS_LONG: [&str; 7] = [
 ];
 
 /// The tokens, longest first, so `YYYY` wins over `YY` and `LTS` over `LT`.
-const TOKENS: [&str; 51] = [
+const TOKENS: [&str; 53] = [
     "LLLL", "DDDD", "MMMM", "dddd", "GGGG", "gggg", "SSSS", "YYYY", "LTS", "LLL", "MMM", "DDD",
-    "SSS", "ddd", "LL", "LT", "YY", "MM", "DD", "Do", "dd", "WW", "ww", "HH", "hh", "kk", "mm",
-    "ss", "SS", "ZZ", "L", "Y", "Q", "M", "D", "d", "E", "e", "W", "w", "H", "h", "k", "m", "s",
-    "S", "A", "a", "X", "x", "Z",
+    "SSS", "ddd", "LL", "LT", "YY", "MM", "DD", "Do", "dd", "WW", "ww", "GG", "HH", "gg", "hh",
+    "kk", "mm", "ss", "SS", "ZZ", "L", "Y", "Q", "M", "D", "d", "E", "e", "W", "w", "H", "h", "k",
+    "m", "s", "S", "A", "a", "X", "x", "Z",
 ];
 
 /// The longest pattern `format()` accepts.
@@ -708,8 +708,9 @@ const MAX_FORMAT_BYTES: usize = 4096;
 ///
 /// The run shows only `YYYY-MM-DD` and `YYYY`, so the full token set is
 /// `unprobed`. Supported here: `YYYY YY Y`, `Q`, `MMMM MMM MM M`,
-/// `DDDD DDD DD Do D`, `dddd ddd dd d`, `E e`, `WW W` (ISO week) and
-/// `ww w gggg GGGG` (week and week-year), `HH H hh h kk k`, `mm m`, `ss s`,
+/// `DDDD DDD DD Do D`, `dddd ddd dd d`, `E e`, `WW W GG GGGG` (ISO week and
+/// week-year) and `ww w gg gggg` (locale week and week-year),
+/// `HH H hh h kk k`, `mm m`, `ss s`,
 /// `SSSS SSS SS S`, `A a`, `X x`, `ZZ Z`, the localized `L LL LLL LLLL LT LTS`
 /// in their English forms, and `[literal]` escapes. Anything else passes
 /// through as written.
@@ -800,9 +801,11 @@ fn token_value(date: &DateValue, token: &str) -> String {
         "WW" => format!("{:02}", iso_week.week()),
         "W" => iso_week.week().to_string(),
         "GGGG" => format!("{:04}", iso_week.year()),
+        "GG" => format!("{:02}", iso_week.year().rem_euclid(100)),
         "ww" => format!("{:02}", locale_week(at.date()).0),
         "w" => locale_week(at.date()).0.to_string(),
         "gggg" => format!("{:04}", locale_week(at.date()).1),
+        "gg" => format!("{:02}", locale_week(at.date()).1.rem_euclid(100)),
         "HH" => format!("{:02}", at.hour()),
         "H" => at.hour().to_string(),
         "hh" => format!("{hour12:02}"),
