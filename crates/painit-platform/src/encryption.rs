@@ -139,7 +139,7 @@ pub fn encrypt_folder(
 ) -> Result<Vec<String>, PlatformError> {
     let layout = VaultLayout::new(vault_root)?;
     let directory = resolve_folder(&layout, folder)?;
-    let scope = folder_scope(folder);
+    let scope = folder_scope(layout.root(), &directory);
     let identity = encryption_identity(config_dir, &layout)?;
     let mut encrypted = Vec::new();
     let mut candidates = collect_files(&layout, &directory, ".md")?;
@@ -153,6 +153,9 @@ pub fn encrypt_folder(
     for path in candidates {
         encrypted.push(encrypt_note_with_identity(&layout, &identity, &path)?);
     }
+    crate::recovery::clear_snapshots_matching(layout.root(), |path| {
+        has_suffix(path, ".md") && path_in_scope(path, scope.as_deref())
+    })?;
     Ok(encrypted)
 }
 
@@ -172,7 +175,7 @@ pub fn decrypt_folder(
 ) -> Result<Vec<String>, PlatformError> {
     let layout = VaultLayout::new(vault_root)?;
     let directory = resolve_folder(&layout, folder)?;
-    let scope = folder_scope(folder);
+    let scope = folder_scope(layout.root(), &directory);
     let mut candidates = collect_files(&layout, &directory, ".md.age")?;
     for path in collect_trash_files(&layout, ".md.age")? {
         if path_in_scope(&path, scope.as_deref()) {
@@ -456,12 +459,12 @@ fn encrypt_note_with_identity(
         let _cleanup = fs::remove_file(&target);
         return Err(PlatformError::io("remove encrypted plaintext note", &error));
     }
-    if let Err(error) = crate::recovery::clear_snapshots(layout.root(), relative) {
-        tracing::warn!(
-            %error,
-            note = relative,
-            "could not clear plaintext recovery snapshots after encrypting a note"
-        );
+    crate::recovery::clear_snapshots(layout.root(), relative)?;
+    if let Some(original) = relative
+        .strip_prefix(LOCAL_TRASH_DIRECTORY)
+        .and_then(|rest| rest.strip_prefix('/'))
+    {
+        crate::recovery::clear_snapshots(layout.root(), original)?;
     }
     Ok(target_relative)
 }
@@ -545,10 +548,18 @@ fn resolve_folder(layout: &VaultLayout, folder: &str) -> Result<PathBuf, Platfor
     Ok(path)
 }
 
-fn folder_scope(folder: &str) -> Option<String> {
-    let normalized = folder.trim().replace('\\', "/");
-    let trimmed = normalized.trim_matches('/');
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+/// The folder scope relative to the vault root, derived from the resolved
+/// directory so spellings like `./Notes` and `Notes//Sub` match trash entries.
+fn folder_scope(root: &Path, directory: &Path) -> Option<String> {
+    let relative = directory.strip_prefix(root).ok()?;
+    let segments: Vec<String> = relative
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    (!segments.is_empty()).then(|| segments.join("/"))
 }
 
 fn path_in_scope(path: &str, scope: Option<&str>) -> bool {
@@ -1073,6 +1084,77 @@ mod tests {
                 .is_empty(),
             "encrypted notes must not leave plaintext snapshots in .painit/recovery"
         );
+    }
+
+    #[test]
+    fn encrypting_a_folder_clears_snapshots_of_deleted_notes() {
+        let (config, workspace) = vault();
+        write_note(workspace.path(), "Notes/Secret.md", "first version\n");
+        crate::recovery::save_snapshot(workspace.path(), "Notes/Secret.md", "first version\n", 30)
+            .expect("save snapshot");
+        let path = painit_core::NotePath::parse("Notes/Secret.md").expect("note path");
+        crate::trash::delete_note(
+            workspace.path(),
+            &path,
+            painit_core::settings::TrashOption::Local,
+        )
+        .expect("delete note");
+        assert!(workspace.path().join(".trash/Notes/Secret.md").is_file());
+
+        encrypt_folder(config.path(), workspace.path(), "").expect("encrypt vault");
+        assert!(
+            crate::recovery::list_snapshots(workspace.path(), "Notes/Secret.md")
+                .expect("list snapshots")
+                .is_empty(),
+            "deleted notes must not keep plaintext snapshots after encryption"
+        );
+        assert!(
+            workspace
+                .path()
+                .join(".trash/Notes/Secret.md.age")
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn encrypting_a_trash_note_clears_snapshots_of_its_original_path() {
+        let (config, workspace) = vault();
+        write_note(workspace.path(), "Notes/Secret.md", "first version\n");
+        let path = painit_core::NotePath::parse("Notes/Secret.md").expect("note path");
+        crate::trash::delete_note(
+            workspace.path(),
+            &path,
+            painit_core::settings::TrashOption::Local,
+        )
+        .expect("delete note");
+        crate::recovery::save_snapshot(workspace.path(), "Notes/Secret.md", "first version\n", 30)
+            .expect("save snapshot");
+
+        encrypt_note(config.path(), workspace.path(), ".trash/Notes/Secret.md")
+            .expect("encrypt trash note");
+        assert!(
+            crate::recovery::list_snapshots(workspace.path(), "Notes/Secret.md")
+                .expect("list snapshots")
+                .is_empty(),
+            "encrypting a trashed note must clear its original path's snapshots"
+        );
+    }
+
+    #[test]
+    fn folder_spellings_still_include_trash_notes() {
+        let (config, workspace) = vault();
+        write_note(workspace.path(), "Notes/Visible.md", "visible\n");
+        write_note(workspace.path(), ".trash/Notes/Deleted.md", "deleted\n");
+
+        let locked = encrypt_folder(config.path(), workspace.path(), "./Notes").expect("encrypt");
+        assert_eq!(
+            locked,
+            vec![
+                ".trash/Notes/Deleted.md.age".to_owned(),
+                "Notes/Visible.md.age".to_owned()
+            ]
+        );
+        assert!(!workspace.path().join(".trash/Notes/Deleted.md").exists());
     }
 
     #[cfg(unix)]

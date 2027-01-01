@@ -221,6 +221,75 @@ pub fn clear_snapshots(root: &Path, path: &str) -> Result<(), PlatformError> {
     }
 }
 
+/// Deletes every snapshot directory whose stored note path matches
+/// `predicate`.
+///
+/// A deleted or renamed-away note has no live path left to clear, so folder
+/// encryption uses this to find its plaintext history by the path recorded
+/// inside each snapshot.
+///
+/// # Errors
+///
+/// Returns an error when the recovery directory cannot be read or a matching
+/// directory cannot be removed.
+pub(crate) fn clear_snapshots_matching(
+    root: &Path,
+    mut predicate: impl FnMut(&str) -> bool,
+) -> Result<(), PlatformError> {
+    let layout = VaultLayout::new(root)?;
+    let metadata = layout.metadata_dir();
+    layout.ensure_real_directory_inside(&metadata)?;
+    let recovery = metadata.join("recovery");
+    layout.ensure_real_directory_inside(&recovery)?;
+    let entries = match fs::read_dir(&recovery) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(PlatformError::io("read recovery directory", &error)),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| PlatformError::io("read recovery entry", &error))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| PlatformError::io("read recovery entry type", &error))?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        let directory = entry.path();
+        let files = match fs::read_dir(&directory) {
+            Ok(files) => files,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(PlatformError::io("read recovery directory", &error)),
+        };
+        let mut matched = false;
+        for file in files {
+            let file = file.map_err(|error| PlatformError::io("read recovery entry", &error))?;
+            let Ok(file_type) = file.file_type() else {
+                continue;
+            };
+            let path = file.path();
+            if !file_type.is_file() || path.extension().is_none_or(|extension| extension != "json")
+            {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(snapshot) = serde_json::from_str::<SnapshotFile>(&text) else {
+                continue;
+            };
+            if predicate(&snapshot.path) {
+                matched = true;
+                break;
+            }
+        }
+        if matched {
+            fs::remove_dir_all(&directory)
+                .map_err(|error| PlatformError::io("clear recovery directory", &error))?;
+        }
+    }
+    Ok(())
+}
+
 /// Deletes the local history of every file in the vault.
 ///
 /// # Errors
