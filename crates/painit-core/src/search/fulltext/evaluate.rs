@@ -687,7 +687,11 @@ pub(super) fn tag_occurrences(tag: &str, text: &str, base: usize, out: &mut Vec<
                             ..base.saturating_add(line_at).saturating_add(full_end),
                     );
                 }
-                search_at = end.max(start.saturating_add(1));
+                let step = body
+                    .get(start..)
+                    .and_then(|rest| rest.chars().next())
+                    .map_or(1, char::len_utf8);
+                search_at = start.saturating_add(step);
             }
         }
         line_at = line_at.saturating_add(line.len());
@@ -906,4 +910,21 @@ pub(super) fn merge_ranges(mut ranges: Vec<Range<usize>>) -> Vec<Range<usize>> {
         }
     }
     merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{merge_ranges, tag_occurrences};
+
+    #[test]
+    fn frontmatter_tag_occurrences_include_overlapping_matches() {
+        let text = "---\ntags:\n  - a.a.a\n---\n";
+        let mut ranges = Vec::new();
+        tag_occurrences("a.a", text, 0, &mut ranges);
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(
+            merge_ranges(ranges),
+            vec![text.find("a.a.a").unwrap()..text.find("a.a.a").unwrap() + 5]
+        );
+    }
 }
