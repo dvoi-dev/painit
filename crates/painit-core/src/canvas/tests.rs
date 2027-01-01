@@ -624,6 +624,17 @@ fn edit_wraps_a_closure_and_a_new_edit_clears_the_redo_stack() {
 }
 
 #[test]
+fn canvas_history_keeps_only_the_newest_steps() {
+    let mut scene = two_cards();
+    for step in 0..150_u32 {
+        scene.edit(|canvas| canvas.nodes[0].x = f64::from(step));
+    }
+    assert_eq!(scene.undo_depth(), 100);
+    while scene.undo() {}
+    assert_eq!(scene.redo_depth(), 100);
+}
+
+#[test]
 fn reload_takes_the_new_file_and_forgets_the_history() {
     let mut scene = two_cards();
     scene.edit(|canvas| canvas.nodes[0].x = 50.0);

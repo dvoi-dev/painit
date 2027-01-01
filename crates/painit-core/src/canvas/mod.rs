@@ -18,7 +18,7 @@
 pub mod minimap;
 pub mod options;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use rustc_hash::FxHashMap;
 
@@ -33,6 +33,9 @@ pub const GRID: f64 = 20.0;
 pub const NUDGE: f64 = GRID;
 /// How far one arrow key moves the selection with Shift held.
 pub const NUDGE_LARGE: f64 = 5.0 * GRID;
+
+/// Most undo states a canvas scene keeps, matching the workspace history cap.
+const MAX_HISTORY_STEPS: usize = 100;
 /// Size of a text card made with a double click (centred on the pointer).
 pub const DEFAULT_CARD: (f64, f64) = (250.0, 60.0);
 /// Size of a file, link, or group card made from the menus.
@@ -1006,8 +1009,8 @@ pub struct Scene {
     pub canvas: Canvas,
     /// What is selected.
     pub selection: Selection,
-    undo: Vec<Canvas>,
-    redo: Vec<Canvas>,
+    undo: VecDeque<Canvas>,
+    redo: VecDeque<Canvas>,
     /// The state the last `commit` started from, set by `begin`.
     pending: Option<Canvas>,
     /// Whether the canvas differs from what was last saved.
@@ -1021,8 +1024,8 @@ impl Scene {
         Self {
             canvas,
             selection: Selection::default(),
-            undo: Vec::new(),
-            redo: Vec::new(),
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
             pending: None,
             dirty: false,
         }
@@ -1070,7 +1073,7 @@ impl Scene {
         if let Some(before) = self.pending.take()
             && before != self.canvas
         {
-            self.undo.push(before);
+            push_history(&mut self.undo, before);
             self.redo.clear();
             self.dirty = true;
         }
@@ -1085,35 +1088,35 @@ impl Scene {
 
     /// Returns whether an undo step is available.
     #[must_use]
-    pub const fn can_undo(&self) -> bool {
+    pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
 
     /// Returns whether a redo step is available.
     #[must_use]
-    pub const fn can_redo(&self) -> bool {
+    pub fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
 
     /// Returns how many undo steps remain.
     #[must_use]
-    pub const fn undo_depth(&self) -> usize {
+    pub fn undo_depth(&self) -> usize {
         self.undo.len()
     }
 
     /// Returns how many redo steps remain.
     #[must_use]
-    pub const fn redo_depth(&self) -> usize {
+    pub fn redo_depth(&self) -> usize {
         self.redo.len()
     }
 
     /// Undoes one step, returning whether one was taken.
     pub fn undo(&mut self) -> bool {
-        let Some(before) = self.undo.pop() else {
+        let Some(before) = self.undo.pop_back() else {
             return false;
         };
         self.pending = None;
-        self.redo.push(std::mem::replace(&mut self.canvas, before));
+        push_history(&mut self.redo, std::mem::replace(&mut self.canvas, before));
         self.selection.retain_present(&self.canvas);
         self.dirty = true;
         true
@@ -1121,11 +1124,11 @@ impl Scene {
 
     /// Redoes one step, returning whether one was taken.
     pub fn redo(&mut self) -> bool {
-        let Some(after) = self.redo.pop() else {
+        let Some(after) = self.redo.pop_back() else {
             return false;
         };
         self.pending = None;
-        self.undo.push(std::mem::replace(&mut self.canvas, after));
+        push_history(&mut self.undo, std::mem::replace(&mut self.canvas, after));
         self.selection.retain_present(&self.canvas);
         self.dirty = true;
         true
@@ -1582,6 +1585,14 @@ impl Scene {
     pub fn to_json(&self) -> String {
         self.canvas.to_json()
     }
+}
+
+/// Pushes one snapshot, dropping the oldest when the history is full.
+fn push_history(history: &mut VecDeque<Canvas>, snapshot: Canvas) {
+    if history.len() >= MAX_HISTORY_STEPS {
+        history.pop_front();
+    }
+    history.push_back(snapshot);
 }
 
 #[cfg(test)]
