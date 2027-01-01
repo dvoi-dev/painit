@@ -593,19 +593,24 @@ fn property_key_range(content: &str, name: &str) -> Option<Range<usize>> {
         let lead = body_line.len().saturating_sub(trimmed.len());
         if let Some(colon) = trimmed.find(':') {
             let raw_key = trimmed.get(..colon)?.trim();
-            let key = raw_key.trim_matches('"');
+            let quote = raw_key
+                .chars()
+                .next()
+                .filter(|quote| matches!(*quote, '"' | '\''))
+                .filter(|quote| raw_key.len() >= 2 && raw_key.ends_with(*quote));
+            let key = quote.map_or(raw_key, |quote| raw_key.trim_matches(quote));
             let matches = if lead == 0 {
                 key.eq_ignore_ascii_case(name) || (dotted && key.eq_ignore_ascii_case(last))
             } else {
                 dotted && key.eq_ignore_ascii_case(last)
             };
             if matches && let Some(key_at) = body_line.find(raw_key) {
-                let quote = usize::from(raw_key.starts_with('"'));
-                let start = at.saturating_add(key_at).saturating_add(quote);
+                let quote_len = usize::from(quote.is_some());
+                let start = at.saturating_add(key_at).saturating_add(quote_len);
                 let end = at
                     .saturating_add(key_at)
                     .saturating_add(raw_key.len())
-                    .saturating_sub(quote);
+                    .saturating_sub(quote_len);
                 return Some(start..end);
             }
         }

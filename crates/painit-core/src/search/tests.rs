@@ -476,6 +476,21 @@ fn property_queries_compare_booleans_empties_and_numbers() {
 }
 
 #[test]
+fn a_single_quoted_property_key_is_highlighted_without_its_quotes() {
+    let content = "---\n'status': done\n---\nbody\n";
+    let mut index = SearchIndex::new();
+    index.upsert(frontmatter_document("quoted.md", "Quoted", content));
+    let hits = index.search(&FullTextQuery::new("[status]"));
+    assert_eq!(hits.len(), 1);
+    let shown: Vec<&str> = hits[0]
+        .content_ranges
+        .iter()
+        .map(|range| &content[range.clone()])
+        .collect();
+    assert_eq!(shown, ["status"]);
+}
+
+#[test]
 fn tag_search_includes_child_tags_and_explains() {
     let mut index = SearchIndex::new();
     index.upsert(
