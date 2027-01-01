@@ -57,22 +57,14 @@ pub fn external_attachments(source: &str) -> Vec<ExternalAttachment> {
     let split = split_document(source);
     let body_start = source.len().saturating_sub(split.body.len());
     let mut attachments = Vec::new();
-    let mut fence: Option<(u8, usize)> = None;
+    let mut fence = crate::markdown::FenceState::default();
     let mut offset = body_start;
 
     for line in split.body.split_inclusive('\n') {
         let line_start = offset;
         offset = offset.saturating_add(line.len());
-        let trimmed = line.trim_start();
-
-        if let Some((marker, length)) = fence {
-            if is_closing_fence(trimmed, marker, length) {
-                fence = None;
-            }
-            continue;
-        }
-        if let Some(opening) = opening_fence(trimmed) {
-            fence = Some(opening);
+        let body = line.trim_end_matches(['\n', '\r']);
+        if fence.consumes(body) {
             continue;
         }
         scan_line(line, line_start, &mut attachments);
@@ -169,23 +161,6 @@ pub fn extension_for_content_type(content_type: &str) -> Option<&'static str> {
 fn is_remote(url: &str) -> bool {
     let lower = url.trim().to_ascii_lowercase();
     lower.starts_with("http://") || lower.starts_with("https://")
-}
-
-fn opening_fence(trimmed: &str) -> Option<(u8, usize)> {
-    let marker = *trimmed.as_bytes().first()?;
-    if marker != b'`' && marker != b'~' {
-        return None;
-    }
-    let length = trimmed.bytes().take_while(|byte| *byte == marker).count();
-    (length >= 3).then_some((marker, length))
-}
-
-fn is_closing_fence(trimmed: &str, marker: u8, length: usize) -> bool {
-    let run = trimmed.bytes().take_while(|byte| *byte == marker).count();
-    run >= length
-        && trimmed
-            .get(run..)
-            .is_some_and(|rest| rest.trim().is_empty())
 }
 
 /// Replaces inline code bytes with spaces so a link inside backticks is not
@@ -546,6 +521,35 @@ cover: ![yaml](https://example.com/yaml.png)
         assert_eq!(
             rewrite_external_attachments(source, &links),
             "![[a.png]]\n![B](https://e.com/b.png)\n"
+        );
+    }
+
+    #[test]
+    fn fenced_code_follows_the_markdown_parser() {
+        // A quoted fence ends with the quote, an indented backtick line is
+        // indented code rather than a fence, and a backtick in a backtick
+        // fence's info string means it is not a fence at all.
+        let source = concat!(
+            "> ```\n",
+            "> ![quoted](https://example.com/quoted.png)\n",
+            "![after quote](https://example.com/after.png)\n",
+            "    ```\n",
+            "    code\n",
+            "![after indent](https://example.com/indent.png)\n",
+            "```a`b\n",
+            "![after info](https://example.com/info.png)\n",
+        );
+        let urls: Vec<String> = external_attachments(source)
+            .into_iter()
+            .map(|attachment| attachment.url)
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://example.com/after.png",
+                "https://example.com/indent.png",
+                "https://example.com/info.png",
+            ]
         );
     }
 
