@@ -1363,6 +1363,31 @@ mod tests {
     }
 
     #[test]
+    fn batch_keeps_a_known_note_removed_recreated_and_removed_again() {
+        let directory = TempDir::new().expect("temporary vault");
+        let root = directory.path();
+        let note_file = root.join("note.md");
+        let event = |kind| notify::Event {
+            kind,
+            paths: vec![note_file.clone()],
+            attrs: notify::event::EventAttributes::default(),
+        };
+        let events = [
+            event(notify::EventKind::Remove(notify::event::RemoveKind::File)),
+            event(notify::EventKind::Create(notify::event::CreateKind::File)),
+            event(notify::EventKind::Remove(notify::event::RemoveKind::File)),
+        ];
+        let mut known = HashSet::from([note("note.md")]);
+        assert_eq!(
+            super::flush_events(root, &mut known, &events),
+            vec![VaultChange::Removed {
+                path: note("note.md")
+            }]
+        );
+        assert!(!known.contains(&note("note.md")));
+    }
+
+    #[test]
     fn standalone_rename_target_is_created_or_modified() {
         let directory = TempDir::new().expect("temporary vault");
         let root = directory.path();

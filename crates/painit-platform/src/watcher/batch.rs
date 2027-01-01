@@ -24,6 +24,9 @@ pub(super) struct BatchAccumulator {
     /// `Both`. Only the newest is kept without a tracker or past a flush.
     paired: Vec<(Option<usize>, PathBuf, PathBuf)>,
     states: BTreeMap<NotePath, PendingChange>,
+    /// Notes that already existed when this batch first saw them, so a
+    /// remove-then-recreate is a modification rather than a creation.
+    known_before_batch: BTreeSet<NotePath>,
     /// Folders whose notes have to be read from disk, because files that were
     /// there before the folder was watched have no events.
     pub(super) new_folders: BTreeSet<PathBuf>,
@@ -67,6 +70,7 @@ impl BatchAccumulator {
             parked: BTreeMap::new(),
             paired: Vec::new(),
             states: BTreeMap::new(),
+            known_before_batch: BTreeSet::new(),
             new_folders: BTreeSet::new(),
             rename_window_ttl: rename_window_ttl.max(1),
         }
@@ -457,12 +461,20 @@ impl BatchAccumulator {
     }
 
     fn mark(&mut self, known: &mut HashSet<NotePath>, note: NotePath, change: PendingChange) {
+        if !self.states.contains_key(&note) && known.contains(&note) {
+            self.known_before_batch.insert(note.clone());
+        }
+        let existed_before = self.known_before_batch.contains(&note);
         match change {
             PendingChange::Created => {
                 known.insert(note.clone());
                 let entry = self.states.entry(note).or_insert(PendingChange::Created);
                 if *entry == PendingChange::Removed {
-                    *entry = PendingChange::Created;
+                    *entry = if existed_before {
+                        PendingChange::Modified
+                    } else {
+                        PendingChange::Created
+                    };
                 }
             }
             PendingChange::Modified => {
@@ -474,7 +486,11 @@ impl BatchAccumulator {
                     PendingChange::Created
                 });
                 if *entry == PendingChange::Removed {
-                    *entry = PendingChange::Created;
+                    *entry = if existed_before {
+                        PendingChange::Modified
+                    } else {
+                        PendingChange::Created
+                    };
                 }
             }
             PendingChange::Removed => {
@@ -556,6 +572,7 @@ impl BatchAccumulator {
                 PendingChange::Removed => VaultChange::Removed { path },
             });
         }
+        self.known_before_batch.clear();
         changes
     }
 }
