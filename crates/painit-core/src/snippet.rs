@@ -50,7 +50,10 @@ pub fn trigger(before: &str, snippets: &[Snippet]) -> Option<Triggered> {
         if !before.is_char_boundary(start) {
             continue;
         }
-        let starts_word = trigger.chars().next().is_some_and(char::is_alphanumeric);
+        let starts_word = trigger
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_alphanumeric() || character == '_');
         if starts_word
             && let Some(previous) = before
                 .get(..start)
@@ -120,6 +123,16 @@ mod tests {
         assert!(trigger("(todo", &snippets).is_some());
         assert!(trigger("mytodo", &snippets).is_none());
         assert!(trigger("my_todo", &snippets).is_none());
+    }
+
+    #[test]
+    fn a_trigger_starting_with_an_underscore_still_needs_a_word_start() {
+        let snippets = vec![snippet("_todo", "- [ ] ")];
+        assert!(trigger("_todo", &snippets).is_some());
+        assert!(trigger("do _todo", &snippets).is_some());
+        assert!(trigger("(_todo", &snippets).is_some());
+        assert!(trigger("my_todo", &snippets).is_none());
+        assert!(trigger("x_todo", &snippets).is_none());
     }
 
     #[test]
