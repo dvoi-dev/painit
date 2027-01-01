@@ -379,7 +379,16 @@ impl CalloutConfig {
                 .any(|disabled| disabled.eq_ignore_ascii_case(&definition.id))
         });
         let mut palettes = builtin_palettes();
-        palettes.extend(self.palettes.iter().cloned());
+        for palette in &self.palettes {
+            if let Some(existing) = palettes.iter_mut().find(|builtin| {
+                !palette.name.trim().is_empty()
+                    && builtin.name.eq_ignore_ascii_case(palette.name.trim())
+            }) {
+                *existing = palette.clone();
+            } else {
+                palettes.push(palette.clone());
+            }
+        }
         CalloutRegistry {
             definitions,
             palettes,
@@ -874,12 +883,7 @@ impl CalloutRegistry {
                 colors = found.colors(dark);
                 break;
             }
-            if let Some(accent) = hex_color_from_css(word)
-                .filter(|accent| accent.len() == 7)
-                .or_else(|| {
-                    (word.len() == 7 && word.starts_with('#')).then(|| word.to_ascii_lowercase())
-                })
-            {
+            if let Some(accent) = hex_color_from_css(word) {
                 palette.clear();
                 palette.push_str(word);
                 colors = CalloutColors::from_accent(&accent);
@@ -1054,7 +1058,7 @@ pub fn scan_callouts(source: &str) -> Vec<CalloutUsage> {
     let split = crate::split_document(source);
     let body_offset = source.len().saturating_sub(split.body.len());
     let mut usages = Vec::new();
-    let mut fence: Option<(char, usize)> = None;
+    let mut fence = crate::markdown::FenceState::default();
     let mut line_offset = body_offset;
     for (index, raw_line) in split.body.split('\n').enumerate() {
         let current_offset = line_offset;
@@ -1063,23 +1067,9 @@ pub fn scan_callouts(source: &str) -> Vec<CalloutUsage> {
         let line_number = split
             .body_first_line
             .saturating_add(u32::try_from(index).unwrap_or(u32::MAX));
-        let trimmed = line.trim_start();
-        if let Some((marker, length)) = opening_fence(trimmed) {
-            match fence {
-                Some((open, open_len))
-                    if open == marker
-                        && trimmed
-                            .get(open_len..)
-                            .is_some_and(|rest| rest.trim().is_empty()) =>
-                {
-                    fence = None;
-                }
-                Some(_) => {}
-                None => fence = Some((marker, length)),
-            }
-            continue;
-        }
-        if fence.is_some() {
+        // The Markdown parser's fence state knows about longer closing runs,
+        // info strings, indentation and fences inside blockquotes.
+        if fence.consumes(line) {
             continue;
         }
         if let Some(usage) = block_usage(line, line_number, current_offset) {
@@ -1093,16 +1083,6 @@ pub fn scan_callouts(source: &str) -> Vec<CalloutUsage> {
         usages.extend(inline_usages(line, line_number, current_offset));
     }
     usages
-}
-
-/// Detects an opening backtick or tilde code fence.
-fn opening_fence(trimmed: &str) -> Option<(char, usize)> {
-    let marker = trimmed.chars().next()?;
-    if !matches!(marker, '`' | '~') {
-        return None;
-    }
-    let length = trimmed.chars().take_while(|ch| *ch == marker).count();
-    (length >= 3).then_some((marker, length))
 }
 
 /// Finds a block callout on `line` and records its title.
@@ -1276,11 +1256,24 @@ pub fn replace_callout_type(source: &str, from: &str, to: &str) -> String {
     if !is_valid_callout_type(from) || !is_valid_callout_type(to) {
         return source.to_owned();
     }
+    // A built-in callout's aliases name the same type, so changing `abstract`
+    // also rewrites a written `summary` or `tldr`. An alias used as `from`
+    // only matches itself: it does not name the built-in it belongs to.
+    let aliases: &[&str] = BUILTIN_CALLOUTS
+        .iter()
+        .find(|(id, ..)| id.eq_ignore_ascii_case(from))
+        .map_or(&[][..], |(_, _, aliases, ..)| aliases);
+    let matches = |written: &str| {
+        written.eq_ignore_ascii_case(from)
+            || aliases
+                .iter()
+                .any(|alias| written.eq_ignore_ascii_case(alias))
+    };
     let mut out = source.to_owned();
     let mut usages = scan_callouts(source);
     usages.sort_by_key(|usage| std::cmp::Reverse(usage.start));
     for usage in usages {
-        if usage.type_name.eq_ignore_ascii_case(from) {
+        if matches(&usage.type_name) {
             let Some(marker) = out.get(usage.start..usage.end) else {
                 continue;
             };
@@ -1462,6 +1455,14 @@ mod tests {
         assert!(!unknown.known);
         assert_eq!(unknown.definition_id, "note");
         assert_eq!(unknown.display_name, "Custom thing");
+        // A valid hex metadata word recolours the callout; invalid hex text
+        // is not a colour and leaves the definition's palette in place.
+        let hex = registry.resolve("note", &["#ff0000".to_owned()]);
+        assert_eq!(hex.palette, "#ff0000");
+        assert_eq!(hex.colors.accent, "#ff0000");
+        let invalid = registry.resolve("note", &["#zzzzzz".to_owned()]);
+        assert_eq!(invalid.palette, "Blue");
+        assert_eq!(invalid.colors.accent, "#3b82f6");
     }
 
     #[test]
@@ -1535,6 +1536,34 @@ mod tests {
     }
 
     #[test]
+    fn a_custom_palette_replaces_the_builtin_of_the_same_name() {
+        let mut config = CalloutConfig::default();
+        config.palettes.push(CalloutPalette {
+            name: "Blue".to_owned(),
+            words: vec!["blue".to_owned()],
+            accent: "#010203".to_owned(),
+            background: "#0102031f".to_owned(),
+            text: None,
+            dark: None,
+        });
+        let registry = config.registry();
+        assert_eq!(
+            registry.resolve("note", &[]).colors.accent,
+            "#010203",
+            "a note uses the overridden Blue palette"
+        );
+        assert_eq!(
+            registry
+                .palettes()
+                .iter()
+                .filter(|palette| palette.name.eq_ignore_ascii_case("Blue"))
+                .count(),
+            1,
+            "the built-in Blue is replaced rather than duplicated"
+        );
+    }
+
+    #[test]
     fn scanning_finds_all_three_formats_and_skips_code() {
         let source = concat!(
             "> [!example] A title\n",
@@ -1573,6 +1602,45 @@ mod tests {
         assert!(replaced.contains("Hi [!comic|pink]{there}!"));
         let plain = convert_callouts_to_plain(source);
         assert_eq!(plain, "body\n\n## Head\n\nHi there!\n");
+    }
+
+    #[test]
+    fn scanning_skips_quoted_and_longer_closed_fences() {
+        let source = concat!(
+            "```\n",
+            "> [!note] code\n",
+            "````\n",
+            "> [!tip] real\n",
+            "\n",
+            "> ```\n",
+            "> [!danger] quoted code\n",
+            "> ```\n",
+            "\n",
+            "[!note] inline\n",
+        );
+        let usages = scan_callouts(source);
+        let written: Vec<_> = usages
+            .iter()
+            .map(|usage| (usage.format, usage.type_name.as_str()))
+            .collect();
+        assert_eq!(
+            written,
+            [
+                (CalloutFormat::Block, "tip"),
+                (CalloutFormat::Inline, "note")
+            ]
+        );
+    }
+
+    #[test]
+    fn replacing_a_builtin_rewrites_its_aliases_but_an_alias_only_matches_itself() {
+        let source = "> [!abstract] A\n> [!summary] B\n\n[!tldr] C\n";
+        let replaced = replace_callout_type(source, "abstract", "comic");
+        assert_eq!(replaced, "> [!comic] A\n> [!comic] B\n\n[!comic] C\n");
+        // An alias as the source type is not a built-in id, so the id and the
+        // other aliases of the same built-in keep their names.
+        let only = replace_callout_type(source, "summary", "comic");
+        assert_eq!(only, "> [!abstract] A\n> [!comic] B\n\n[!tldr] C\n");
     }
 
     #[test]
