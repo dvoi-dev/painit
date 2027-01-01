@@ -158,10 +158,14 @@ fn callout_suggestions(query: &str, callouts: Option<&CalloutRegistry>) -> Vec<S
             })
         } else {
             fuzzy_match(query, &definition.id).or_else(|| {
-                definition
-                    .aliases
-                    .iter()
-                    .find_map(|alias| fuzzy_match(query, alias))
+                definition.aliases.iter().find_map(|alias| {
+                    // The row shows the definition id, so a match on an alias
+                    // cannot provide ranges into the label.
+                    fuzzy_match(query, alias).map(|mut found| {
+                        found.ranges.clear();
+                        found
+                    })
+                })
             })
         };
         let Some(found) = matches else {
@@ -613,5 +617,13 @@ mod tests {
         assert!(typed.iter().any(|label| label == "tip"));
         let words = labels(&index, "[!note|pi");
         assert!(words.iter().any(|label| label == "pink"));
+        // An alias matches the row that writes the definition's id, but the
+        // alias's ranges cannot point into that different label.
+        let rows = rows(&index, "[!faq");
+        let row = rows
+            .iter()
+            .find(|row| row.label == "question")
+            .expect("the alias row");
+        assert!(row.ranges.is_empty(), "{:?}", row.ranges);
     }
 }
