@@ -59,17 +59,15 @@ pub(crate) fn fonts() -> Option<&'static Fonts> {
     FONTS.get()
 }
 
-/// One font face parsed by `HarfRust`, with its shaping cache.
+/// One font face parsed by `HarfRust`, ready to shape text in.
 struct ShapeFace {
-    font: harfrust::FontRef<'static>,
-    data: harfrust::ShaperData,
+    font: harfrust::Font,
 }
 
 impl ShapeFace {
     fn from_bytes(bytes: &'static [u8]) -> Option<Self> {
-        let font = harfrust::FontRef::new(bytes).ok()?;
-        let data = harfrust::ShaperData::new(&font);
-        Some(Self { font, data })
+        let font = harfrust::Font::new(bytes, 0)?;
+        Some(Self { font })
     }
 }
 
@@ -119,18 +117,20 @@ impl Shaper {
         let Some(face) = self.face(f) else {
             return 0.0;
         };
-        let shaper = face.data.shaper(&face.font).build();
-        let mut buf = harfrust::UnicodeBuffer::new();
+        let shaper = harfrust::ShaperFont::new(&face.font);
+        let mut buf = harfrust::Buffer::new();
         buf.push_str(s);
         buf.guess_segment_properties();
-        let glyphs = shaper.shape(buf, harfrust::ShapeOptions::new());
-        let units = glyphs
+        if harfrust::shape(&shaper, &mut buf, harfrust::ShapeOptions::new()).is_err() {
+            return 0.0;
+        }
+        let units = buf
             .glyph_positions()
             .iter()
             .fold(0_i64, |sum, p| sum.saturating_add(i64::from(p.x_advance)));
         let units = units.clamp(0, i64::from(i32::MAX));
         let units_per_em = shaper.units_per_em();
-        if units_per_em <= 0 {
+        if units_per_em == 0 {
             return 0.0;
         }
         f64::from(i32::try_from(units).unwrap_or(i32::MAX)) / f64::from(units_per_em)

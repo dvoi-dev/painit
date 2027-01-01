@@ -10316,6 +10316,7 @@ MIT License (MIT)
 
 Used by:
   harfrust 0.12.0 - https://crates.io/api/v1/crates/harfrust/0.12.0/download
+  harfrust 0.16.2 - https://crates.io/api/v1/crates/harfrust/0.16.2/download
 
 The MIT License (MIT)
 
