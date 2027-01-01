@@ -646,6 +646,7 @@ pub(super) fn tag_occurrences(tag: &str, text: &str, base: usize, out: &mut Vec<
     let Some(frontmatter) = split.frontmatter else {
         return;
     };
+    let tag_chars: Vec<char> = tag.chars().collect();
     // Offsets are into `text`: the YAML starts after the opening fence line.
     let mut line_at = text.find('\n').map_or(0, |end| end.saturating_add(1));
     for line in frontmatter.split_inclusive('\n') {
@@ -654,15 +655,13 @@ pub(super) fn tag_occurrences(tag: &str, text: &str, base: usize, out: &mut Vec<
         if trimmed.starts_with("tags:") || trimmed.starts_with("tag:") || trimmed.starts_with("- ")
         {
             let mut search_at = 0;
-            while let Some(found) = body.get(search_at..).and_then(|rest| rest.find(&tag)) {
-                let start = search_at.saturating_add(found);
+            while let Some((start, end)) = find_folded(body, &tag_chars, search_at) {
                 let before_ok = body
                     .get(..start)
                     .and_then(|prefix| prefix.chars().next_back())
                     .is_none_or(|character| {
                         !character.is_alphanumeric() && character != '_' && character != '/'
                     });
-                let end = start.saturating_add(tag.len());
                 let full_end = end.saturating_add(tag_candidate_len(body.get(end..).unwrap_or("")));
                 let after_ok = body
                     .get(full_end..)
@@ -683,11 +682,42 @@ pub(super) fn tag_occurrences(tag: &str, text: &str, base: usize, out: &mut Vec<
                             ..base.saturating_add(line_at).saturating_add(full_end),
                     );
                 }
-                search_at = start.saturating_add(1);
+                search_at = end.max(start.saturating_add(1));
             }
         }
         line_at = line_at.saturating_add(line.len());
     }
+}
+
+/// Finds `needle` (lowercase characters) in `text` from byte offset `from`,
+/// ignoring case, and returns the source byte range of the match.
+///
+/// Lowercasing a character can yield several characters, so the match is
+/// compared character by character instead of searching a lowercased copy;
+/// the offsets then always land on source character boundaries.
+fn find_folded(text: &str, needle: &[char], from: usize) -> Option<(usize, usize)> {
+    if needle.is_empty() {
+        return None;
+    }
+    'candidates: for (start, _) in text.char_indices().skip_while(|(index, _)| *index < from) {
+        let mut next = 0usize;
+        let mut end = start;
+        for character in text.get(start..).unwrap_or("").chars() {
+            end = end.saturating_add(character.len_utf8());
+            for lower in character.to_lowercase() {
+                if needle.get(next).copied() != Some(lower) {
+                    continue 'candidates;
+                }
+                next = next.saturating_add(1);
+                if next == needle.len() {
+                    return Some((start, end));
+                }
+            }
+        }
+        // No characters remain for any match starting at or after here.
+        break;
+    }
+    None
 }
 
 fn tag_candidate_len(text: &str) -> usize {

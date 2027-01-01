@@ -510,6 +510,24 @@ fn tag_highlights_cover_emoji_tags() {
 }
 
 #[test]
+fn frontmatter_tag_highlights_ignore_case() {
+    let content = "---\ntags:\n  - Project/Alpha\n---\nBody\n";
+    let mut index = SearchIndex::new();
+    index.upsert(
+        frontmatter_document("tagged.md", "Tagged", content)
+            .with_tags(["Project/Alpha".to_owned()]),
+    );
+    let hits = index.search(&FullTextQuery::new("tag:#project"));
+    assert_eq!(hits.len(), 1);
+    let shown: Vec<&str> = hits[0]
+        .content_ranges
+        .iter()
+        .map(|range| &content[range.clone()])
+        .collect();
+    assert_eq!(shown, ["Project/Alpha"]);
+}
+
+#[test]
 fn canvas_text_cards_are_searched_card_by_card() {
     let mut index = SearchIndex::new();
     index.upsert(
