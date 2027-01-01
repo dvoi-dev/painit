@@ -1056,14 +1056,28 @@ impl UiBackend for DesktopBackend {
             handles
         };
         let mut text = source.to_owned();
+        let mut failures = Vec::new();
         for (id, handle) in handles {
-            let mut plugin = Self::lock_wasm(&id, &handle)?;
-            text = plugin
-                .transform_markdown(&text)
-                .map_err(|error| BackendError::Plugin {
-                    plugin: id,
-                    message: error.to_string(),
-                })?;
+            let mut plugin = match Self::lock_wasm(&id, &handle) {
+                Ok(plugin) => plugin,
+                Err(error) => {
+                    failures.push((id, error.to_string()));
+                    continue;
+                }
+            };
+            match plugin.transform_markdown(&text) {
+                Ok(transformed) => text = transformed,
+                Err(error) => failures.push((id, error.to_string())),
+            }
+        }
+        if !failures.is_empty() {
+            let mut runtime = self.runtime();
+            for (id, message) in failures {
+                let diagnostics = runtime.diagnostics.entry(id).or_default();
+                if !diagnostics.contains(&message) {
+                    diagnostics.push(message);
+                }
+            }
         }
         Ok(text)
     }

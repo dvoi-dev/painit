@@ -194,6 +194,8 @@ impl PluginVault for FsPluginVault {
 const MAX_INSTALLED_PLUGIN_FILES: usize = 1024;
 /// Largest total bytes copied into a vault from an installed plugin folder.
 const MAX_INSTALLED_PLUGIN_BYTES: u64 = 64 * 1024 * 1024;
+/// Largest plugin `data.json` carried over from the installed copy.
+const MAX_PLUGIN_DATA_BYTES: u64 = 1024 * 1024;
 
 /// Installs one valid plugin folder into `<vault>/.painit/plugins/<id>/`.
 ///
@@ -276,6 +278,9 @@ pub(super) fn install_plugin_from_folder(
     }
 
     let updated = destination.exists();
+    if updated {
+        preserve_plugin_data(&destination, &staging)?;
+    }
     let backup = plugins_root.join(format!(".backup-{}-{suffix}", id.as_str()));
     if backup.exists() {
         let _ = std::fs::remove_dir_all(&backup);
@@ -305,6 +310,165 @@ pub(super) fn install_plugin_from_folder(
         name: descriptor.manifest().name.clone(),
         updated,
     })
+}
+
+/// Carries a plugin's saved `data.json` from the installed copy into the new
+/// staging folder, replacing any data file the update shipped.
+fn preserve_plugin_data(installed: &Path, staging: &Path) -> Result<(), BackendError> {
+    let data = installed.join("data.json");
+    let metadata = match std::fs::symlink_metadata(&data) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(BackendError::Io {
+                context: "read plugin data",
+                message: error.to_string(),
+            });
+        }
+    };
+    if file_type_is_not_regular(&metadata) {
+        return Ok(());
+    }
+    if metadata.len() > MAX_PLUGIN_DATA_BYTES {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&data).map_err(|error| BackendError::Io {
+        context: "read plugin data",
+        message: error.to_string(),
+    })?;
+    std::fs::write(staging.join("data.json"), bytes).map_err(|error| BackendError::Io {
+        context: "preserve plugin data",
+        message: error.to_string(),
+    })
+}
+
+fn file_type_is_not_regular(metadata: &std::fs::Metadata) -> bool {
+    metadata.file_type().is_symlink() || !metadata.file_type().is_file()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use painit_core::PluginId;
+    use painit_plugin_host::{EpochWatchdog, PluginHost};
+    use painit_ui::backend::{PluginToggle, UiBackend as _};
+    use tempfile::TempDir;
+
+    use super::install_plugin_from_folder;
+    use crate::backend::DesktopBackend;
+
+    #[test]
+    fn updating_a_plugin_keeps_its_saved_data() {
+        let workspace = tempfile::TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        painit_platform::VaultLayout::create(&root).expect("create vault");
+        let source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/plugins/theme");
+
+        let first = install_plugin_from_folder(&root, &source, None).expect("install");
+        assert!(!first.updated);
+        let data = root
+            .join(".painit/plugins")
+            .join(first.id.as_str())
+            .join("data.json");
+        fs::write(&data, r#"{"count":1}"#).expect("plugin data");
+
+        let second = install_plugin_from_folder(&root, &source, None).expect("update");
+        assert!(second.updated);
+        assert_eq!(
+            fs::read_to_string(&data).expect("plugin data survives the update"),
+            r#"{"count":1}"#
+        );
+    }
+
+    #[test]
+    fn removing_a_plugin_from_the_vault_file_stops_its_loaded_code() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        painit_platform::VaultLayout::create(&root).expect("create vault");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/wasm/sample");
+        let directory = root.join(".painit/plugins/sample");
+        fs::create_dir_all(&directory).expect("plugin directory");
+        fs::copy(fixture.join("plugin.toml"), directory.join("plugin.toml"))
+            .expect("copy manifest");
+        let source = fs::read(fixture.join("component.wat")).expect("sample source");
+        let component = wat::parse_bytes(&source).expect("sample component");
+        fs::write(directory.join("component.wasm"), component).expect("write component");
+        fs::write(
+            root.join(".painit/community-plugins.json"),
+            r#"["com.example.sample"]"#,
+        )
+        .expect("enable in the vault");
+
+        let host = PluginHost::with_watchdog(EpochWatchdog::Manual).expect("plugin host");
+        let backend = DesktopBackend::new(host, workspace.path().join("global-plugins"))
+            .with_data_dir(workspace.path().join("data"));
+        let id = PluginId::new("com.example.sample").expect("plugin id");
+        let roots = backend.plugin_roots(Some(&root));
+        backend.discover_plugins(Some(&root), &roots);
+        backend
+            .set_plugin_enabled(Some(&root), &id, PluginToggle::Enable)
+            .expect("enable plugin");
+        assert_eq!(
+            backend.transform_markdown("hi").expect("transform"),
+            "transformed"
+        );
+
+        fs::write(root.join(".painit/community-plugins.json"), "[]").expect("remove plugin");
+        backend.discover_plugins(Some(&root), &roots);
+        assert_eq!(backend.transform_markdown("hi").expect("transform"), "hi");
+    }
+
+    #[test]
+    fn a_failing_transform_plugin_does_not_disable_the_next_one() {
+        let workspace = TempDir::new().expect("temporary workspace");
+        let root = workspace.path().join("vault");
+        painit_platform::VaultLayout::create(&root).expect("create vault");
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/wasm/sample");
+        let manifest = fs::read_to_string(fixture.join("plugin.toml")).expect("sample manifest");
+        let source = fs::read_to_string(fixture.join("component.wat")).expect("sample source");
+        let trapping = source.replace(
+            "(func (export \"transform-markdown\") (param i32 i32) (result i32)\n      (i32.store (i32.const 544) (i32.const 96))\n      (i32.store (i32.const 548) (i32.const 11))\n      (i32.const 544)\n    )",
+            "(func (export \"transform-markdown\") (param i32 i32) (result i32)\n      unreachable\n    )",
+        );
+        assert_ne!(trapping, source, "fixture transform body must match");
+
+        let mut plugin_dirs = Vec::new();
+        for (id, wat_source) in [
+            ("com.example.aaa", trapping.as_str()),
+            ("com.example.sample", source.as_str()),
+        ] {
+            let directory = workspace.path().join(id);
+            fs::create_dir_all(&directory).expect("dev plugin folder");
+            fs::write(
+                directory.join("plugin.toml"),
+                manifest.replace("com.example.sample", id),
+            )
+            .expect("manifest");
+            fs::write(
+                directory.join("component.wasm"),
+                wat::parse_str(wat_source).expect("component"),
+            )
+            .expect("write component");
+            plugin_dirs.push(directory);
+        }
+
+        let host = PluginHost::with_watchdog(EpochWatchdog::Manual).expect("plugin host");
+        let backend = DesktopBackend::new(host, workspace.path().join("global-plugins"))
+            .with_data_dir(workspace.path().join("data"))
+            .with_dev_plugins(plugin_dirs);
+        let roots = backend.plugin_roots(Some(&root));
+        backend.discover_plugins(Some(&root), &roots);
+        assert_eq!(
+            backend.transform_markdown("hi").expect("transform"),
+            "transformed",
+            "the healthy plugin must still run after the first plugin traps"
+        );
+    }
 }
 
 /// Installs or updates a plugin from a folder, a ZIP archive, or an HTTP(S) URL.
@@ -849,6 +1013,18 @@ impl DesktopBackend {
         runtime
             .diagnostics
             .retain(|id, _| descriptors.contains_key(id));
+        if let Some(wanted) = wanted.as_ref() {
+            let stale: Vec<PluginId> = runtime
+                .wasm
+                .keys()
+                .chain(runtime.declarative.keys())
+                .filter(|id| !wanted.contains(*id))
+                .cloned()
+                .collect();
+            for id in stale {
+                remove_loaded_plugin(&mut runtime, &id);
+            }
+        }
 
         for (id, extension, digest) in loaded {
             runtime.declarative.insert(id.clone(), extension);
