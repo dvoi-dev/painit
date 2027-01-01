@@ -24,14 +24,15 @@ pub(super) fn platform_error(error: PlatformError) -> BackendError {
             message: format!("invalid vault path `{}`: {reason}", path.display()),
         },
         PlatformError::Io { context, message } => BackendError::Io { context, message },
-        PlatformError::Config { message } => BackendError::Config { message },
+        PlatformError::Config { message } | PlatformError::Keychain { message } => {
+            BackendError::Config { message }
+        }
         PlatformError::IndexCache { message } => BackendError::Io {
             context: "access index cache",
             message,
         },
         PlatformError::WatcherUnavailable { message } => BackendError::Watcher { message },
         PlatformError::Encryption { message } => BackendError::Encryption { message },
-        PlatformError::Keychain { message } => BackendError::Config { message },
         PlatformError::Git { message } => BackendError::Git { message },
         PlatformError::Download { message } => BackendError::Download { message },
         PlatformError::UnsupportedDesktopFeature { feature } => {

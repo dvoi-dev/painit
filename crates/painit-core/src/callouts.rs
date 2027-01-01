@@ -1424,6 +1424,10 @@ pub fn callout_types_in(source: &str) -> BTreeSet<String> {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the tests index the fixture they just scanned or imported"
+)]
 mod tests {
     use super::{
         CalloutColors, CalloutConfig, CalloutDefinition, CalloutFormat, CalloutFormats,
@@ -1470,7 +1474,7 @@ mod tests {
                 aliases: vec!["special".to_owned()],
                 palette: "Purple".to_owned(),
                 icon: "sparkles".to_owned(),
-                formats: Default::default(),
+                formats: CalloutFormats::default(),
             })
             .expect("valid definition");
         let registry = config.registry();
@@ -1574,7 +1578,7 @@ mod tests {
     #[test]
     fn import_reads_native_callout_manager_and_admonition() {
         let native =
-            r##"{"callouts":[{"id":"comic","name":"Comic","palette":"Red","icon":"sparkles"}]}"##;
+            r#"{"callouts":[{"id":"comic","name":"Comic","palette":"Red","icon":"sparkles"}]}"#;
         let imported = import_callouts(native).expect("native");
         assert_eq!(imported.definitions, 1);
         let manager =
@@ -1582,7 +1586,7 @@ mod tests {
         let imported = import_callouts(manager).expect("manager");
         assert_eq!(imported.definitions, 1);
         assert_eq!(imported.config.callouts[0].palette, "comic color");
-        let admonition = r##"{"admonitions":[{"type":"comic","title":"Comic","icon":"sparkles","color":"rgb(234, 88, 12)"}]}"##;
+        let admonition = r#"{"admonitions":[{"type":"comic","title":"Comic","icon":"sparkles","color":"rgb(234, 88, 12)"}]}"#;
         let imported = import_callouts(admonition).expect("admonition");
         assert_eq!(imported.definitions, 1);
     }
