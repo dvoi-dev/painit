@@ -28,7 +28,7 @@ pub use buffer::{
 };
 pub use find::{
     FindError, FindOptions, MAX_FIND_MATCHES, expand_replacement, find_matches, replace_edits,
-    replace_match_at, replace_matches,
+    replace_match_at, replace_matches, replace_matches_all,
 };
 pub use format::{BlockInsert, LineDirection, LinePrefix, LinkSyntax, Toggle};
 pub use lists::{

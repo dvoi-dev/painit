@@ -176,11 +176,33 @@ pub fn replace_edits(
     replacement: &str,
     options: FindOptions,
 ) -> Result<Vec<(Range<usize>, String)>, FindError> {
+    replace_edits_with_limit(text, query, replacement, options, Some(MAX_FIND_MATCHES))
+}
+
+fn replace_edits_with_limit(
+    text: &str,
+    query: &str,
+    replacement: &str,
+    options: FindOptions,
+    limit: Option<usize>,
+) -> Result<Vec<(Range<usize>, String)>, FindError> {
     if query.is_empty() {
         return Ok(Vec::new());
     }
     if !options.regex {
-        return Ok(find_matches(text, query, options)?
+        let cap = limit.unwrap_or(usize::MAX);
+        let ranges: Vec<Range<usize>> = if options.case_sensitive {
+            text.match_indices(query)
+                .take(cap)
+                .map(|(start, matched)| start..start.saturating_add(matched.len()))
+                .collect()
+        } else {
+            crate::search::find_literal(text, query, CaseSensitivity::Insensitive)
+                .into_iter()
+                .take(cap)
+                .collect()
+        };
+        return Ok(ranges
             .into_iter()
             .map(|range| (range, replacement.to_owned()))
             .collect());
@@ -201,7 +223,7 @@ pub fn replace_edits(
             whole.start()..whole.end(),
             expand_replacement(replacement, &groups),
         ));
-        if edits.len() >= MAX_FIND_MATCHES {
+        if limit.is_some_and(|limit| edits.len() >= limit) {
             break;
         }
     }
@@ -225,13 +247,34 @@ pub fn replace_matches(
     options: FindOptions,
 ) -> Result<(String, usize), FindError> {
     let edits = replace_edits(text, query, replacement, options)?;
+    Ok(apply_edits(text, &edits))
+}
+
+/// Replaces every match without the interactive search cap, for vault-wide
+/// edits that already run in the background.
+///
+/// # Errors
+///
+/// Returns [`FindError::InvalidRegex`] when a regular expression query does
+/// not compile.
+pub fn replace_matches_all(
+    text: &str,
+    query: &str,
+    replacement: &str,
+    options: FindOptions,
+) -> Result<(String, usize), FindError> {
+    let edits = replace_edits_with_limit(text, query, replacement, options, None)?;
+    Ok(apply_edits(text, &edits))
+}
+
+fn apply_edits(text: &str, edits: &[(Range<usize>, String)]) -> (String, usize) {
     if edits.is_empty() {
-        return Ok((text.to_owned(), 0));
+        return (text.to_owned(), 0);
     }
     let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
     let count = edits.len();
-    for (range, new) in &edits {
+    for (range, new) in edits {
         if let Some(before) = text.get(cursor..range.start) {
             out.push_str(before);
         }
@@ -241,7 +284,7 @@ pub fn replace_matches(
     if let Some(rest) = text.get(cursor..) {
         out.push_str(rest);
     }
-    Ok((out, count))
+    (out, count)
 }
 
 /// What a regular expression match at exactly `range` of `text` is replaced with.
@@ -354,6 +397,16 @@ mod tests {
         let (text, count) = replace_matches("a.b a.b", ".", "$1", literal).unwrap();
         assert_eq!(text, "a$1b a$1b");
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn replace_matches_all_goes_past_the_interactive_search_cap() {
+        let count = MAX_FIND_MATCHES + 1;
+        let text = "a ".repeat(count);
+        let (updated, replaced) =
+            replace_matches_all(&text, "a", "b", FindOptions::literal()).unwrap();
+        assert_eq!(replaced, count);
+        assert_eq!(updated, "b ".repeat(count));
     }
 
     #[test]

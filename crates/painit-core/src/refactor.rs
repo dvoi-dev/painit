@@ -16,7 +16,7 @@ use crate::index::{CaseSensitivity, VaultIndex};
 use crate::markdown::{Document, LinkSpan, inline_tag_spans};
 use crate::note::NoteId;
 use crate::search::replace_literal;
-use crate::text::{FindOptions, replace_matches};
+use crate::text::{FindOptions, replace_matches_all};
 
 /// Why a refactoring rule could not be built or run.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -271,7 +271,7 @@ impl RefactorRule {
                     regex: true,
                     case_sensitive: *case_sensitivity == CaseSensitivity::Sensitive,
                 };
-                let (updated, count) = replace_matches(source, pattern, replacement, options)
+                let (updated, count) = replace_matches_all(source, pattern, replacement, options)
                     .map_err(|error| match error {
                         crate::text::FindError::InvalidRegex(message) => {
                             RefactorError::InvalidRegex(message)
