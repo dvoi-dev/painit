@@ -71,7 +71,7 @@ limu = "=0.2.2"
 # Already in the tree through cosmic-text and usvg; Mermaid labels are shaped
 # with HarfRust (a HarfBuzz port in pure Rust) so their measured width matches
 # the browser canvas.
-harfrust = "0.12"
+harfrust = "0.16"
 # Pure-Rust PDF parsing and rasterization. The default features embed the 14
 # standard fonts and the CMaps, so a PDF renders without system fonts.
 hayro = "0.10"
