@@ -102,7 +102,7 @@ pub(super) struct KeychainPluginSecrets {
 }
 
 impl KeychainPluginSecrets {
-    pub(super) fn new(config_dir: PathBuf, vault_root: PathBuf) -> Self {
+    pub(super) const fn new(config_dir: PathBuf, vault_root: PathBuf) -> Self {
         Self {
             config_dir,
             vault_root,

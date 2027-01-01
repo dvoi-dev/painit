@@ -185,6 +185,10 @@ pub enum KeychainError {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "the tests index the keychain entries they just stored"
+)]
 mod tests {
     use super::*;
 

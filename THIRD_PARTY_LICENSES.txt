@@ -6769,17 +6769,17 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  zbus 5.19.2 - https://crates.io/api/v1/crates/zbus/5.19.2/download
+  zbus 5.19.3 - https://crates.io/api/v1/crates/zbus/5.19.3/download
     Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>;
-  zbus 6.10.0 - https://crates.io/api/v1/crates/zbus/6.10.0/download
+  zbus 6.12.0 - https://crates.io/api/v1/crates/zbus/6.12.0/download
     Authors: Zeeshan Ali Khan <zeenix@z-gala.xyz>;
-  zbus_macros 5.19.2 - https://crates.io/api/v1/crates/zbus_macros/5.19.2/download
+  zbus_macros 5.19.3 - https://crates.io/api/v1/crates/zbus_macros/5.19.3/download
     Authors: Marc-André Lureau <marcandre.lureau@redhat.com>; Zeeshan Ali Khan <zeeshanak@gnome.org>;
-  zbus_macros 6.11.1 - https://crates.io/api/v1/crates/zbus_macros/6.11.1/download
+  zbus_macros 6.12.0 - https://crates.io/api/v1/crates/zbus_macros/6.12.0/download
     Authors: Marc-André Lureau <marcandre.lureau@redhat.com>; Zeeshan Ali Khan <zeenix@z-gala.xyz>;
   zbus_names 4.3.5 - https://crates.io/api/v1/crates/zbus_names/4.3.5/download
     Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>;
-  zbus_utils 6.2.2 - https://crates.io/api/v1/crates/zbus_utils/6.2.2/download
+  zbus_utils 6.3.0 - https://crates.io/api/v1/crates/zbus_utils/6.3.0/download
     Authors: Zeeshan Ali Khan <zeenix@z-gala.xyz>; turbocooler <turbocooler@cocaine.ninja>;
   zbus_xml 5.2.1 - https://crates.io/api/v1/crates/zbus_xml/5.2.1/download
     Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>;
@@ -7057,10 +7057,10 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  zgvariant 2.0.0 - https://crates.io/api/v1/crates/zgvariant/2.0.0/download
-    Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>;
-  zgvariant_derive 2.0.0 - https://crates.io/api/v1/crates/zgvariant_derive/2.0.0/download
-    Authors: Zeeshan Ali Khan <zeeshanak@gnome.org>;
+  zgvariant 2.1.0 - https://crates.io/api/v1/crates/zgvariant/2.1.0/download
+    Authors: Zeeshan Ali Khan <zeenix@z-gala.xyz>;
+  zgvariant_derive 2.1.0 - https://crates.io/api/v1/crates/zgvariant_derive/2.1.0/download
+    Authors: Zeeshan Ali Khan <zeenix@z-gala.xyz>;
 
 Copyright (c) 2026 Zeeshan Ali Khan & zgvariant contributors
 
@@ -7093,8 +7093,6 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-  zocket 0.2.2 - https://crates.io/api/v1/crates/zocket/0.2.2/download
-    Authors: Zeeshan Ali Khan <zeenix@gmail.com>;
   zocket 0.3.0 - https://crates.io/api/v1/crates/zocket/0.3.0/download
     Authors: Zeeshan Ali Khan <zeenix@gmail.com>;
 

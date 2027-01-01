@@ -728,7 +728,7 @@ mod tests {
     use std::fs;
 
     use painit_core::PluginId;
-    use painit_core::callouts::{CalloutConfig, CalloutDefinition};
+    use painit_core::callouts::{CalloutConfig, CalloutDefinition, CalloutFormats};
     use painit_core::settings::{AppConfig, AppearanceConfig};
     use tempfile::TempDir;
 
@@ -795,7 +795,7 @@ mod tests {
                 aliases: vec!["fun".to_owned()],
                 palette: "Red".to_owned(),
                 icon: "sparkles".to_owned(),
-                formats: Default::default(),
+                formats: CalloutFormats::default(),
             })
             .expect("valid definition");
         write_callouts_config(directory.path(), &config).expect("write callouts");
