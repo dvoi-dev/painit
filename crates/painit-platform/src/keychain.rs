@@ -266,6 +266,8 @@ mod tests {
     fn the_keychain_file_is_private() {
         use std::os::unix::fs::PermissionsExt as _;
 
+        fn _assert_path(_: &Path) {}
+
         let (config, workspace) = vault();
         let mut keychain = Keychain::new();
         keychain.set("Token", "t").expect("valid secret");
@@ -277,7 +279,5 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o600);
-
-        fn _assert_path(_: &Path) {}
     }
 }

@@ -3,9 +3,7 @@ use std::path::Path;
 
 use painit_core::PluginId;
 use painit_core::settings::TrashOption;
-use painit_plugin_host::{
-    EpochWatchdog, PluginHost, PluginLimits, PluginSecrets as _, PluginVault as _,
-};
+use painit_plugin_host::{EpochWatchdog, PluginHost, PluginLimits, PluginVault as _};
 use painit_ui::backend::{PluginToggle, UiBackend as _};
 use tempfile::TempDir;
 

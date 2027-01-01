@@ -1061,6 +1061,18 @@ fn footnote_definitions(source: &str) -> Vec<(String, u32)> {
     definitions
 }
 
+/// Host callbacks a plugin instance uses after it is instantiated.
+///
+/// Bundled so instantiating a component stays within the argument budget of a
+/// readable function signature.
+#[derive(Debug)]
+pub(crate) struct PluginHostServices {
+    /// Vault backing the capability-checked note imports.
+    pub(crate) vault: Arc<dyn PluginVault>,
+    /// Keychain backing the capability-checked `read-secret` import.
+    pub(crate) secrets: Arc<dyn PluginSecrets>,
+}
+
 /// One instantiated, sandboxed plugin.
 pub struct WasmPlugin {
     plugin_id: PluginId,
@@ -1100,8 +1112,7 @@ impl WasmPlugin {
         component: Component,
         grant: CapabilityGrant,
         limits: PluginLimits,
-        vault: Arc<dyn PluginVault>,
-        secrets: Arc<dyn PluginSecrets>,
+        services: PluginHostServices,
     ) -> Result<Self, PluginHostError> {
         let plugin_id = descriptor.id().clone();
         limits.validate()?;
@@ -1135,8 +1146,8 @@ impl WasmPlugin {
             grant.granted,
             limiter,
             Some(descriptor.directory().join("data.json")),
-            vault,
-            secrets,
+            services.vault,
+            services.secrets,
         );
         state.configure_budgets(
             limits.max_host_ops_per_call,

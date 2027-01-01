@@ -16,7 +16,7 @@ use crate::declarative::{self, DeclarativeExtension};
 use crate::error::PluginHostError;
 use crate::manifest::{self, DiscoveryReport, PluginDescriptor, PluginTier};
 use crate::vault::{MemoryVault, PluginVault};
-use crate::wasm::{self, PluginLimits, PluginState, WasmPlugin};
+use crate::wasm::{self, PluginHostServices, PluginLimits, PluginState, WasmPlugin};
 
 /// How a [`PluginHost`] advances the Wasm epoch for sandboxed plugins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -332,8 +332,7 @@ impl PluginHost {
             component,
             grant,
             limits,
-            vault,
-            secrets,
+            PluginHostServices { vault, secrets },
         )
     }
 
