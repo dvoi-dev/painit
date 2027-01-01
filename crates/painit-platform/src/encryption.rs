@@ -288,8 +288,7 @@ fn encryption_identity(config_dir: &Path, layout: &VaultLayout) -> Result<Identi
     let recipient = identity.to_public().to_string();
     if recorded.as_deref() != Some(recipient.as_str()) {
         if let Some(parent) = recipient_path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|error| PlatformError::io("create vault metadata folder", &error))?;
+            create_dir_all_durable(parent)?;
         }
         write_private(&recipient_path, format!("{recipient}\n").as_bytes())?;
     }
@@ -390,8 +389,7 @@ fn write_identity_file(path: &Path, identity: &Identity) -> Result<(), PlatformE
             message: format!("key path `{}` has no parent", path.display()),
         });
     };
-    fs::create_dir_all(parent)
-        .map_err(|error| PlatformError::io("create vault key directory", &error))?;
+    create_dir_all_durable(parent)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
         .map_err(|error| PlatformError::io("create temporary vault key", &error))?;
     temporary
@@ -408,6 +406,57 @@ fn write_identity_file(path: &Path, identity: &Identity) -> Result<(), PlatformE
     temporary
         .persist_noclobber(path)
         .map_err(|error| PlatformError::io("create vault key", &error.error))?;
+    sync_directory(parent)?;
+    Ok(())
+}
+
+/// Creates `directory` and its missing ancestors, flushing each new directory
+/// entry to disk so a key file cannot appear before its folder does.
+fn create_dir_all_durable(directory: &Path) -> Result<(), PlatformError> {
+    let mut missing = Vec::new();
+    let mut current = directory.to_path_buf();
+    while !current.as_os_str().is_empty() {
+        match fs::symlink_metadata(&current) {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                missing.push(current.clone());
+                let Some(parent) = current.parent() else {
+                    break;
+                };
+                current = parent.to_path_buf();
+            }
+            Err(error) => return Err(PlatformError::io("inspect vault key directory", &error)),
+        }
+    }
+    fs::create_dir_all(directory)
+        .map_err(|error| PlatformError::io("create vault key directory", &error))?;
+    for created in &missing {
+        if let Some(parent) = created
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            sync_directory(parent)?;
+        }
+    }
+    Ok(())
+}
+
+/// Flushes a directory entry so a completed rename survives a crash.
+#[cfg(unix)]
+fn sync_directory(path: &Path) -> Result<(), PlatformError> {
+    let directory = fs::File::open(path)
+        .map_err(|error| PlatformError::io("open directory to flush", &error))?;
+    directory
+        .sync_all()
+        .map_err(|error| PlatformError::io("flush directory", &error))
+}
+
+#[cfg(not(unix))]
+#[allow(
+    clippy::unnecessary_wraps,
+    reason = "keeps the Unix signature; directory handles cannot be synced the same way on Windows"
+)]
+fn sync_directory(_path: &Path) -> Result<(), PlatformError> {
     Ok(())
 }
 
@@ -447,6 +496,9 @@ fn encrypt_note_with_identity(
             message: format!("`{target_relative}` already exists"),
         });
     }
+    let source_permissions = fs::metadata(&source)
+        .map_err(|error| PlatformError::io("read note permissions", &error))?
+        .permissions();
     let plaintext =
         fs::read(&source).map_err(|error| PlatformError::io("read note to encrypt", &error))?;
     let recipient: Recipient = identity.to_public();
@@ -454,7 +506,7 @@ fn encrypt_note_with_identity(
         age::encrypt(&recipient, &plaintext).map_err(|error| PlatformError::Encryption {
             message: error.to_string(),
         })?;
-    write_private(&target, &ciphertext)?;
+    write_new_private(&target, &ciphertext, source_permissions)?;
     if let Err(error) = fs::remove_file(&source) {
         let _cleanup = fs::remove_file(&target);
         return Err(PlatformError::io("remove encrypted plaintext note", &error));
@@ -492,6 +544,9 @@ fn decrypt_note_with_keys(
             message: format!("refusing to overwrite existing note `{plain_relative}`"),
         });
     }
+    let source_permissions = fs::metadata(&source)
+        .map_err(|error| PlatformError::io("read encrypted note permissions", &error))?
+        .permissions();
     let ciphertext =
         fs::read(&source).map_err(|error| PlatformError::io("read encrypted note", &error))?;
     if let Err(error) = age::Decryptor::new(ciphertext.as_slice()) {
@@ -518,7 +573,7 @@ fn decrypt_note_with_keys(
             message: format!("decrypted `{plain_relative}` is not valid UTF-8 text"),
         });
     }
-    write_private(&target, &plaintext)?;
+    write_new_private(&target, &plaintext, source_permissions)?;
     if let Err(error) = fs::remove_file(&source) {
         let _cleanup = fs::remove_file(&target);
         return Err(PlatformError::io("remove decrypted ciphertext", &error));
@@ -635,6 +690,25 @@ fn ensure_regular_file(path: &Path, relative: &str) -> Result<(), PlatformError>
 }
 
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
+    write_private_with(path, bytes, None, true)
+}
+
+/// Writes a new encrypted or decrypted note without replacing a file that
+/// appeared after the caller's existence check, keeping the original mode.
+fn write_new_private(
+    path: &Path,
+    bytes: &[u8],
+    permissions: fs::Permissions,
+) -> Result<(), PlatformError> {
+    write_private_with(path, bytes, Some(permissions), false)
+}
+
+fn write_private_with(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<fs::Permissions>,
+    replace: bool,
+) -> Result<(), PlatformError> {
     let Some(parent) = path.parent() else {
         return Err(PlatformError::Encryption {
             message: format!("path `{}` has no parent", path.display()),
@@ -649,9 +723,22 @@ fn write_private(path: &Path, bytes: &[u8]) -> Result<(), PlatformError> {
         .as_file()
         .sync_all()
         .map_err(|error| PlatformError::io("flush encrypted note", &error))?;
-    temporary
-        .persist(path)
-        .map_err(|error| PlatformError::io("replace encrypted note", &error.error))?;
+    if let Some(permissions) = permissions {
+        temporary
+            .as_file()
+            .set_permissions(permissions)
+            .map_err(|error| PlatformError::io("set note permissions", &error))?;
+    }
+    if replace {
+        temporary
+            .persist(path)
+            .map_err(|error| PlatformError::io("replace encrypted note", &error.error))?;
+    } else {
+        temporary
+            .persist_noclobber(path)
+            .map_err(|error| PlatformError::io("create encrypted note", &error.error))?;
+    }
+    sync_directory(parent)?;
     Ok(())
 }
 
@@ -1155,6 +1242,45 @@ mod tests {
             ]
         );
         assert!(!workspace.path().join(".trash/Notes/Deleted.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn encrypt_and_decrypt_preserve_note_permissions() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let (config, workspace) = vault();
+        write_note(workspace.path(), "Notes/Shared.md", "shared\n");
+        let plain = workspace.path().join("Notes/Shared.md");
+        fs::set_permissions(&plain, fs::Permissions::from_mode(0o644)).expect("mode");
+
+        let locked =
+            encrypt_note(config.path(), workspace.path(), "Notes/Shared.md").expect("encrypt note");
+        let locked_path = workspace.path().join(&locked);
+        assert_eq!(
+            fs::metadata(&locked_path)
+                .expect("mode")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o644
+        );
+
+        decrypt_note(config.path(), workspace.path(), &locked).expect("decrypt note");
+        assert_eq!(
+            fs::metadata(&plain).expect("mode").permissions().mode() & 0o777,
+            0o644
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn durable_directory_creation_flushes_ancestors_and_reports_missing_paths() {
+        let outside = TempDir::new().expect("outside");
+        let nested = outside.path().join("a/b/c");
+        super::create_dir_all_durable(&nested).expect("create nested directories");
+        assert!(nested.is_dir());
+        assert!(super::sync_directory(&outside.path().join("missing")).is_err());
     }
 
     #[cfg(unix)]
