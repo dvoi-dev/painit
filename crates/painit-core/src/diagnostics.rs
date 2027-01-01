@@ -422,25 +422,37 @@ const HTML_ATTRIBUTES: [&str; 4] = ["src", "href", "poster", "data"];
 fn html_attribute_targets(source: &str) -> Vec<String> {
     let mut targets = Vec::new();
     let mut fences = FenceState::default();
+    let mut outside = String::new();
     for line in source.lines() {
         if fences.consumes(line) {
+            scan_html_attributes(&outside, &mut targets);
+            outside.clear();
             continue;
         }
-        let mut rest = line;
-        while let Some(open) = rest.find('<') {
-            rest = &rest[open + 1..];
-            let Some(close) = rest.find('>') else {
-                break;
-            };
-            let tag = &rest[..close];
-            rest = &rest[close + 1..];
-            if tag.starts_with('/') || tag.starts_with('!') {
-                continue;
-            }
-            extract_html_attribute_targets(tag, &mut targets);
+        if !outside.is_empty() {
+            outside.push('\n');
         }
+        outside.push_str(line);
     }
+    scan_html_attributes(&outside, &mut targets);
     targets
+}
+
+/// Scans one run of non-fenced lines, so a tag may wrap onto later lines.
+fn scan_html_attributes(source: &str, targets: &mut Vec<String>) {
+    let mut rest = source;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..close];
+        rest = &rest[close + 1..];
+        if tag.starts_with('/') || tag.starts_with('!') {
+            continue;
+        }
+        extract_html_attribute_targets(tag, targets);
+    }
 }
 
 fn extract_html_attribute_targets(tag: &str, targets: &mut Vec<String>) {
@@ -632,7 +644,8 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::{
-        DiagnosticKind, diagnose_vault, diagnose_vault_with_attachments, markdown_link_targets,
+        DiagnosticKind, diagnose_vault, diagnose_vault_with_attachments, html_attribute_targets,
+        markdown_link_targets,
     };
     use crate::index::VaultIndex;
     use crate::markdown::Document;
@@ -870,6 +883,12 @@ mod tests {
             .map(|issue| issue.path.as_str())
             .collect();
         assert_eq!(unused, ["assets/ignored.png"]);
+    }
+
+    #[test]
+    fn multiline_html_attributes_are_seen_outside_code_blocks_only() {
+        let source = "<img\n  src=\"../assets/used.png\"\n  alt=\"photo\">\n```html\n<img\n  src=\"../assets/ignored.png\">\n```\n";
+        assert_eq!(html_attribute_targets(source), ["../assets/used.png"]);
     }
 
     #[test]
