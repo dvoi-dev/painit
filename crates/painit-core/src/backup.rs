@@ -61,6 +61,8 @@ pub struct BackupSummary {
     pub bytes: u64,
     /// Size of the finished archive in bytes.
     pub archive_bytes: u64,
+    /// Vault entries left out because their names cannot be stored in a ZIP.
+    pub skipped: usize,
 }
 
 /// What a finished restore wrote.
@@ -193,11 +195,10 @@ pub fn validate_entry_path(path: &str) -> Result<(), BackupError> {
     if path.chars().any(char::is_control) {
         return refuse("path contains a control character");
     }
-    if path
-        .split('/')
-        .next()
-        .is_some_and(|first| first.contains(':'))
-    {
+    if path.split('/').next().is_some_and(|first| {
+        let bytes = first.as_bytes();
+        bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+    }) {
         return refuse("path must not start with a drive letter");
     }
     for segment in path.split('/') {
@@ -822,6 +823,14 @@ mod tests {
     }
 
     #[test]
+    fn entry_paths_with_colons_in_names_are_accepted() {
+        let mut writer = ZipWriter::new(Vec::new());
+        assert!(writer.add_file("Meeting 10:00.md", b"x").is_ok());
+        assert!(writer.add_directory("Project: X").is_ok());
+        assert!(writer.add_file("C:evil.md", b"z").is_err());
+    }
+
+    #[test]
     fn round_trips_files_and_folders() {
         let mut writer = ZipWriter::new(Vec::new());
         writer.add_directory("notes").expect("folder");
@@ -896,6 +905,12 @@ mod tests {
             );
         }
         assert!(validate_entry_path("notes/ok.md").is_ok());
+        assert!(validate_entry_path("Meeting 10:00.md").is_ok());
+        assert!(validate_entry_path("Project: X/notes.md").is_ok());
+        assert!(validate_entry_path("C:note.md").is_err());
+        ZipWriter::new(Vec::new())
+            .add_file("Meeting 10:00.md", b"x")
+            .expect("a colon outside a drive prefix is allowed");
         let mut writer = ZipWriter::new(Vec::new());
         writer.add_file("a.md", b"one").expect("first");
         assert!(matches!(

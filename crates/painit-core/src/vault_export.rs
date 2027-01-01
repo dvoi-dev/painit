@@ -44,6 +44,8 @@ pub struct VaultExportSummary {
     pub attachments: usize,
     /// Bytes written in total.
     pub bytes: u64,
+    /// Entries skipped because their path cannot be written safely.
+    pub skipped: usize,
 }
 
 /// The HTML path a note is exported to: `Notes/Plan.md` becomes

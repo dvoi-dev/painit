@@ -43,9 +43,10 @@ impl WorkspaceView {
                     match result {
                         Ok(summary) => {
                             this.status = format!(
-                                "Backed up {} to {}",
+                                "Backed up {} to {}{}",
                                 count_label(summary.files, "file", "files"),
-                                archive.display()
+                                archive.display(),
+                                skipped_suffix(summary.skipped)
                             );
                         }
                         Err(error) => {
@@ -120,10 +121,11 @@ impl WorkspaceView {
                     match result {
                         Ok(summary) => {
                             this.status = format!(
-                                "Exported {} and {} to {}",
+                                "Exported {} and {} to {}{}",
                                 count_label(summary.pages, "page", "pages"),
                                 count_label(summary.attachments, "attachment", "attachments"),
-                                target.display()
+                                target.display(),
+                                skipped_suffix(summary.skipped)
                             );
                         }
                         Err(error) => {
@@ -136,6 +138,15 @@ impl WorkspaceView {
         })
         .detach();
         cx.notify();
+    }
+}
+
+/// Names entries an archive had to leave out, or nothing when all fit.
+fn skipped_suffix(skipped: usize) -> String {
+    if skipped == 0 {
+        String::new()
+    } else {
+        format!(", skipped {}", count_label(skipped, "entry", "entries"))
     }
 }
 

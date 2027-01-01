@@ -12,13 +12,20 @@ use std::path::{Path, PathBuf};
 
 use painit_core::backup::{
     BackupError, BackupSummary, MAX_ENTRY_BYTES, RestoreSummary, ZipReader, ZipWriter,
+    validate_entry_path,
 };
 
 use crate::error::PlatformError;
 use crate::fs_vault::VaultLayout;
 
+/// The Git directory. A backup never writes it, because the Git manager is a
+/// separate feature, and a restore never reads it, because a crafted archive
+/// would otherwise plant a `.git/config` that runs programs when the vault is
+/// later opened in the Git manager.
+const GIT_DIRECTORY: &str = ".git";
+
 /// Directory names left out of a backup at any depth.
-const SKIPPED_DIRECTORIES: [&str; 2] = [".git", ".trash"];
+const SKIPPED_DIRECTORIES: [&str; 2] = [GIT_DIRECTORY, ".trash"];
 
 /// Deepest folder nesting a backup walks, matching the vault scanner.
 const MAX_BACKUP_DEPTH: usize = 64;
@@ -28,6 +35,7 @@ const MAX_BACKUP_DEPTH: usize = 64;
 struct BackupPlan {
     directories: Vec<String>,
     files: Vec<(String, PathBuf)>,
+    skipped: usize,
 }
 
 /// Writes a backup of the vault at `root` to `archive`.
@@ -39,7 +47,7 @@ struct BackupPlan {
 ///
 /// Returns [`PlatformError::InvalidVaultRoot`] when `root` is not a vault,
 /// [`PlatformError::Backup`] when the archive is inside the vault, an entry is
-/// too large or not UTF-8, or the archive cannot be written, and
+/// too large, or the archive cannot be written, and
 /// [`PlatformError::Io`] when reading the vault fails.
 pub fn create_backup(root: &Path, archive: &Path) -> Result<BackupSummary, PlatformError> {
     let layout = VaultLayout::new(root)?;
@@ -99,6 +107,7 @@ fn write_archive(
         files,
         bytes,
         archive_bytes,
+        skipped: plan.skipped,
     })
 }
 
@@ -181,7 +190,7 @@ fn restore_into(archive: &Path, target: &Path) -> Result<RestoreSummary, Platfor
         let destination = target.join(&relative);
         if relative
             .split('/')
-            .any(|segment| segment.eq_ignore_ascii_case(SKIPPED_DIRECTORIES[0]))
+            .any(|segment| segment.eq_ignore_ascii_case(GIT_DIRECTORY))
         {
             continue;
         }
@@ -259,12 +268,8 @@ fn collect_directory(
         }
         let name = entry.file_name();
         let Some(name) = name.to_str() else {
-            return Err(PlatformError::Backup {
-                message: format!(
-                    "vault entry `{}` is not valid UTF-8",
-                    entry.path().display()
-                ),
-            });
+            plan.skipped = plan.skipped.saturating_add(1);
+            continue;
         };
         let relative = if prefix.is_empty() {
             name.to_owned()
@@ -278,9 +283,17 @@ fn collect_directory(
             {
                 continue;
             }
+            if validate_entry_path(&relative).is_err() {
+                plan.skipped = plan.skipped.saturating_add(1);
+                continue;
+            }
             plan.directories.push(relative.clone());
             collect_directory(&entry.path(), &relative, depth + 1, plan)?;
         } else if file_type.is_file() {
+            if validate_entry_path(&relative).is_err() {
+                plan.skipped = plan.skipped.saturating_add(1);
+                continue;
+            }
             plan.files.push((relative, entry.path()));
         }
     }
@@ -436,5 +449,27 @@ mod tests {
         let restored = outside.path().join("restored");
         restore_backup(&archive, &restored).expect("restore");
         assert!(!restored.join("link.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_keeps_colon_names_and_skips_names_the_archive_cannot_hold() {
+        let vault = tempfile::tempdir().expect("vault");
+        let outside = tempfile::tempdir().expect("outside");
+        write(vault.path(), "Meeting 10:00.md", b"agenda\n");
+        write(vault.path(), "bad\\name.md", b"skipped\n");
+        let archive = outside.path().join("vault-backup.zip");
+
+        let summary = create_backup(vault.path(), &archive).expect("backup");
+        assert_eq!(summary.files, 1);
+        assert_eq!(summary.skipped, 1);
+
+        let restored = outside.path().join("restored");
+        restore_backup(&archive, &restored).expect("restore");
+        assert_eq!(
+            fs::read(restored.join("Meeting 10:00.md")).expect("note"),
+            b"agenda\n"
+        );
+        assert!(!restored.join("bad\\name.md").exists());
     }
 }

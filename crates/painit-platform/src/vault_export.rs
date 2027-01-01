@@ -81,9 +81,9 @@ pub fn read_vault_export_input(root: &Path) -> Result<VaultExportInput, Platform
 ///
 /// # Errors
 ///
-/// Returns [`PlatformError::VaultExport`] when a page or attachment path is
-/// unsafe or the target is not empty, and [`PlatformError::Io`] when writing
-/// fails.
+/// Returns [`PlatformError::VaultExport`] when the target is not empty, and
+/// [`PlatformError::Io`] when writing fails. Pages and attachments whose path
+/// cannot be written safely are skipped and counted in the summary.
 pub fn write_vault_export(
     root: &Path,
     target: &Path,
@@ -113,8 +113,12 @@ fn write_export_into(
     let mut page_paths = HashSet::new();
     let mut written_pages = 0usize;
     let mut bytes = 0u64;
+    let mut skipped = 0usize;
     for page in pages {
-        validate_entry_path(&page.path).map_err(|error| export_error(&error))?;
+        if validate_entry_path(&page.path).is_err() {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
         let destination = target.join(&page.path);
         if let Some(parent) = destination.parent() {
             fs::create_dir_all(parent)
@@ -128,7 +132,10 @@ fn write_export_into(
     }
     let mut copied = 0usize;
     for relative in attachments {
-        validate_entry_path(relative).map_err(|error| export_error(&error))?;
+        if validate_entry_path(relative).is_err() {
+            skipped = skipped.saturating_add(1);
+            continue;
+        }
         if page_paths.contains(relative) {
             continue;
         }
@@ -147,6 +154,7 @@ fn write_export_into(
         pages: written_pages,
         attachments: copied,
         bytes,
+        skipped,
     })
 }
 
@@ -229,12 +237,6 @@ fn collect_visible_files(
         }
     }
     Ok(())
-}
-
-fn export_error(error: &painit_core::BackupError) -> PlatformError {
-    PlatformError::VaultExport {
-        message: error.to_string(),
-    }
 }
 
 #[cfg(test)]
@@ -323,5 +325,33 @@ mod tests {
         let error = write_vault_export(vault.path(), &target, &[], &[]).expect_err("refused");
         assert!(error.to_string().contains("not empty"), "{error}");
         assert!(target.join("keep.txt").exists());
+    }
+
+    #[test]
+    fn export_keeps_colon_names_and_skips_unwritable_paths() {
+        let vault = tempfile::tempdir().expect("vault");
+        let outside = tempfile::tempdir().expect("outside");
+        write(vault.path(), "Meeting 10:00.md", b"agenda\n");
+        let target = outside.path().join("export");
+        let pages = vec![
+            VaultExportPage {
+                path: "Meeting 10:00.html".to_owned(),
+                html: "<html>agenda</html>".to_owned(),
+            },
+            VaultExportPage {
+                path: "bad\\name.html".to_owned(),
+                html: "<html>bad</html>".to_owned(),
+            },
+        ];
+        let attachments = vec!["bad\\asset.png".to_owned()];
+        let summary =
+            write_vault_export(vault.path(), &target, &pages, &attachments).expect("export");
+        assert_eq!(summary.pages, 1);
+        assert_eq!(summary.attachments, 0);
+        assert_eq!(summary.skipped, 2);
+        assert_eq!(
+            fs::read_to_string(target.join("Meeting 10:00.html")).expect("page"),
+            "<html>agenda</html>"
+        );
     }
 }

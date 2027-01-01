@@ -101,9 +101,10 @@ fn run_backup(args: &[OsString]) -> anyhow::Result<()> {
         .map_err(anyhow::Error::msg)
         .with_context(|| format!("could not back up `{}`", vault.display()))?;
     write_stdout(&format!(
-        "Backed up {} to {}\n",
+        "Backed up {} to {}{}\n",
         count_label(summary.files, "file", "files"),
-        archive.display()
+        archive.display(),
+        skipped_suffix(summary.skipped)
     ))
 }
 
@@ -150,15 +151,25 @@ fn run_export(args: &[OsString]) -> anyhow::Result<()> {
             .map_err(anyhow::Error::msg)
             .with_context(|| format!("could not export to `{}`", target_folder.display()))?;
     write_stdout(&format!(
-        "Exported {} and {} to {}\n",
+        "Exported {} and {} to {}{}\n",
         count_label(summary.pages, "page", "pages"),
         count_label(summary.attachments, "attachment", "attachments"),
-        target_folder.display()
+        target_folder.display(),
+        skipped_suffix(summary.skipped)
     ))
 }
 
 fn count_label(count: usize, singular: &'static str, plural: &'static str) -> String {
     format!("{count} {}", if count == 1 { singular } else { plural })
+}
+
+/// Names entries an archive had to leave out, or nothing when all fit.
+fn skipped_suffix(skipped: usize) -> String {
+    if skipped == 0 {
+        String::new()
+    } else {
+        format!(", skipped {}", count_label(skipped, "entry", "entries"))
+    }
 }
 
 /// The top-level help block for the offline vault archive commands.

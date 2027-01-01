@@ -1337,6 +1337,7 @@ impl UiBackend for MemoryBackend {
                 files: 2,
                 bytes: 20,
                 archive_bytes: 12,
+                skipped: 0,
             }),
         }
     }
@@ -1376,6 +1377,7 @@ impl UiBackend for MemoryBackend {
                 pages: 3,
                 attachments: 1,
                 bytes: 100,
+                skipped: 0,
             }),
         }
     }
