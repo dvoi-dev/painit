@@ -694,7 +694,11 @@ fn code_span(text: &str) -> String {
 fn fence_len(code: &str) -> usize {
     let mut length = 3;
     for line in code.split('\n') {
-        let run = line
+        let trimmed = line.trim_start_matches(' ');
+        if line.len() - trimmed.len() > 3 {
+            continue;
+        }
+        let run = trimmed
             .chars()
             .take_while(|&character| character == '`')
             .count();
@@ -744,6 +748,7 @@ mod tests {
         assert_eq!(fence_len("```\ninner\n```"), 4);
         assert_eq!(fence_len("x\n`````"), 6);
         assert_eq!(fence_len("a ````"), 3);
+        assert_eq!(fence_len("  ```"), 4);
     }
 
     #[test]
