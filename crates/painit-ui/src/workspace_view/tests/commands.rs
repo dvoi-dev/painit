@@ -395,6 +395,24 @@ fn export_html_writes_an_html_file_beside_the_active_note(cx: &mut gpui::TestApp
 }
 
 #[gpui::test]
+fn export_html_keeps_an_existing_entry_with_that_name(cx: &mut gpui::TestAppContext) {
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n\nBody\n")]);
+    // The mock backend's `vault_entry_exists` reports seeded folders as taken,
+    // which is what `vault_path_is_taken` asks it.
+    memory.seed_existing_folder("alpha.html");
+    view.update(cx, super::WorkspaceView::export_active_html);
+    cx.run_until_parked();
+    assert_eq!(
+        memory.attachment_paths(),
+        vec!["alpha 1.html".to_owned()],
+        "the export must take a free name instead of replacing alpha.html"
+    );
+    view.update(cx, |view, _cx| {
+        assert_eq!(view.status, "Exported alpha 1.html");
+    });
+}
+
+#[gpui::test]
 fn web_clip_creates_a_note_from_clipboard_html_and_url(cx: &mut gpui::TestAppContext) {
     use crate::backend::NativeClipboard;
 
