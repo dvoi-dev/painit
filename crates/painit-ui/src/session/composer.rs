@@ -642,12 +642,13 @@ mod tests {
             Placement::Append,
             Replacement::Link,
         );
-        match result {
-            Err(SessionError::InvalidRequest(message)) => {
-                assert!(message.contains("changed"), "{message}");
-            }
-            _ => panic!("expected InvalidRequest for a changed source"),
-        }
+        assert!(
+            matches!(
+                result,
+                Err(SessionError::InvalidRequest(ref message)) if message.contains("changed")
+            ),
+            "expected InvalidRequest for a changed source"
+        );
         assert!(!backend.has_note("target.md"));
         assert!(backend.note("source.md").unwrap().contains("MOVE"));
     }
