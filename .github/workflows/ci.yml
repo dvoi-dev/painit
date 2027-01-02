@@ -84,7 +84,7 @@ jobs:
       # Prebuilt binary instead of compiling cargo-audit on every run.
       - name: Install cargo-audit
         if: steps.check-cargo.outputs.has_cargo == 'true'
-        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         with:
           tool: cargo-audit
 
@@ -159,7 +159,7 @@ jobs:
       # rust-toolchain.toml (another 20 s). `--all-features` is the action's
       # default, so the check itself is unchanged.
       - name: Install cargo-deny
-        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         with:
           tool: cargo-deny
 
@@ -167,7 +167,7 @@ jobs:
         run: cargo deny --all-features check
 
       - name: Install cargo-about
-        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
+        uses: taiki-e/install-action@fe39cc19c8f6b1bc171c48a13a5da942d7cdecbd # v2
         with:
           tool: cargo-about@0.9.3
 
