@@ -13,7 +13,7 @@ description = "Pure domain models, errors, and service ports for painit."
 crc32fast.workspace = true
 encoding_rs = "0.8"
 flate2.workspace = true
-fancy-regex = "0.21"
+fancy-regex = "0.22"
 html5ever = "0.40"
 indexmap = { version = "2", features = ["serde"] }
 jiff.workspace = true
