@@ -488,8 +488,8 @@ pub(crate) fn bind_vault_hotkeys(cx: &mut App, commands: Option<&CommandRegistry
     };
     let bindings: Vec<KeyBinding> = {
         let app: &App = cx;
-        commands
-            .iter()
+        commands_in_binding_order(commands)
+            .into_iter()
             .flat_map(|command| {
                 command
                     .hotkeys
@@ -501,6 +501,17 @@ pub(crate) fn bind_vault_hotkeys(cx: &mut App, commands: Option<&CommandRegistry
     if !bindings.is_empty() {
         cx.bind_keys(bindings);
     }
+}
+
+/// Default bindings first, then the user's overrides. GPUI gives the later
+/// binding precedence, so a key the user assigned to one command is not
+/// shadowed by another command's default.
+fn commands_in_binding_order(
+    commands: &painit_core::commands::CommandRegistry,
+) -> Vec<&painit_core::commands::Command> {
+    let mut ordered: Vec<_> = commands.iter().collect();
+    ordered.sort_by_key(|command| command.custom);
+    ordered
 }
 
 /// Builds one GPUI binding from a registered command and its binding.
@@ -657,7 +668,7 @@ fn take_error(slot: &Mutex<Option<UiError>>) -> Option<UiError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{builtin_key_bindings, command_action};
+    use super::{builtin_key_bindings, command_action, commands_in_binding_order};
 
     #[test]
     fn supported_command_ids_map_to_actions() {
@@ -682,6 +693,38 @@ mod tests {
         assert!(command_action("app:show-debug-info").is_some());
         assert!(command_action("daily-notes").is_some());
         assert!(command_action("unknown:command").is_none());
+    }
+
+    #[test]
+    fn user_hotkeys_bind_after_default_bindings() {
+        use painit_core::commands::CommandRegistry;
+        use painit_core::settings::{Hotkey, Hotkeys};
+
+        let mut overrides = Hotkeys::new();
+        overrides.insert(
+            "app:open-settings".to_owned(),
+            vec![Hotkey {
+                modifiers: vec!["Mod".to_owned()],
+                key: "O".to_owned(),
+            }],
+        );
+        let commands = CommandRegistry::with_overrides(&overrides);
+        let ordered: Vec<&str> = commands_in_binding_order(&commands)
+            .into_iter()
+            .map(|command| command.id.as_str())
+            .collect();
+        let custom = ordered
+            .iter()
+            .position(|id| *id == "app:open-settings")
+            .expect("override command");
+        let default = ordered
+            .iter()
+            .position(|id| *id == "switcher:open")
+            .expect("default command");
+        assert!(
+            custom > default,
+            "the user's binding must come after the default it replaces"
+        );
     }
 
     #[test]

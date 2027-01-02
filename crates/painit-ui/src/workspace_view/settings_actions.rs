@@ -35,6 +35,7 @@ impl WorkspaceView {
 
     /// Closes the Settings popout window when one is open.
     pub(crate) fn close_settings_window(&mut self, cx: &mut Context<Self>) {
+        self.cancel_hotkey_recording(cx);
         if let Some(handle) = self.settings_window.take() {
             let _ = handle.update(cx, |_view, window, _cx| window.remove_window());
         }
@@ -52,6 +53,7 @@ impl WorkspaceView {
             .is_some_and(|handle| handle.window_id() == window_id);
         if matches {
             self.settings_window = None;
+            self.cancel_hotkey_recording(cx);
             cx.notify();
         }
     }

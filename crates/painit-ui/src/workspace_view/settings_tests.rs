@@ -757,12 +757,20 @@ fn settings_popout_window_opens_and_closes_from_app_setting(cx: &mut TestAppCont
             .window_id()
     });
     view.update(cx, |view, cx| {
+        view.hotkey_recording = Some(super::hotkeys::HotkeyRecording {
+            command_id: "app:open-settings".to_owned(),
+            mode: super::hotkeys::HotkeyRecordMode::Replace,
+        });
         view.settings_window_closed(window_id, cx);
     });
     view.read_with(cx, |view, _| {
         assert!(
             view.settings_window.is_none(),
             "closing the settings window should clear its handle"
+        );
+        assert!(
+            view.hotkey_recording.is_none(),
+            "closing the settings window should stop recording a hotkey"
         );
     });
 }
