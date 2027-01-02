@@ -31,6 +31,9 @@ use super::{CanvasView, load_preview};
 const MARGIN: f64 = 100.0;
 /// The longest side an export may have, pixels.
 const MAX_SIDE: f64 = 16384.0;
+/// The most pixels an export may hold, keeping the pixmap and its copies
+/// within a bounded amount of memory.
+const MAX_PIXELS: f64 = 16_000_000.0;
 /// Card text and padding, canvas units (the view's `CARD_TEXT_SIZE`/`CARD_PAD`).
 const CARD_TEXT_SIZE: f64 = 16.0;
 const CARD_PAD: f64 = 16.0;
@@ -80,13 +83,40 @@ impl Faces {
     }
 }
 
+/// The scale a canvas of `width` by `height` units is exported at: one pixel
+/// per unit, shrunk to fit the side and pixel caps.
+fn export_ratio(width: f64, height: f64) -> f64 {
+    let longest = width.max(height);
+    let mut ratio = if longest > MAX_SIDE {
+        MAX_SIDE / longest
+    } else {
+        1.0
+    };
+    let pixels = width * ratio * height * ratio;
+    if pixels > MAX_PIXELS {
+        ratio *= (MAX_PIXELS / pixels).sqrt();
+    }
+    ratio
+}
+
+/// The dot spacing in canvas units for an export at `ratio`, doubled until
+/// dots are at least [`MIN_DOT_SPACING`] pixels apart on the image.
+fn grid_spacing(ratio: f64) -> f64 {
+    let mut spacing = GRID;
+    let ratio = ratio.max(f64::MIN_POSITIVE);
+    while spacing * ratio < MIN_DOT_SPACING {
+        spacing *= 2.0;
+    }
+    spacing
+}
+
 /// Renders `canvas` as PNG bytes.
 ///
 /// # Errors
 ///
 /// Returns a diagnostic when the image has no size, a font fails to load, or
 /// the PNG cannot be encoded.
-pub(super) fn export_png(
+pub(crate) fn export_png(
     canvas: &Canvas,
     theme: crate::theme::Theme,
     vault_root: &Path,
@@ -95,13 +125,7 @@ pub(super) fn export_png(
     let area = bounds(&canvas.nodes).unwrap_or_default().inflate(MARGIN);
     let width = area.width.max(1.0);
     let height = area.height.max(1.0);
-    let ratio = 1.0f64;
-    let longest = width.max(height) * ratio;
-    let ratio = if longest > MAX_SIDE {
-        ratio * MAX_SIDE / longest
-    } else {
-        ratio
-    };
+    let ratio = export_ratio(width, height);
     let w = (width * ratio).round().max(1.0) as u32;
     let h = (height * ratio).round().max(1.0) as u32;
     let mut pixmap = Pixmap::new(w, h).ok_or_else(|| "the image has no size".to_owned())?;
@@ -132,6 +156,21 @@ pub(super) fn export_png(
 }
 
 impl CanvasView {
+    /// The data a background export needs, or why the canvas cannot be
+    /// exported.
+    pub(crate) fn export_request(&self) -> Result<CanvasExportRequest, String> {
+        if let Some(error) = &self.error {
+            return Err(format!("This canvas could not be read: {error}"));
+        }
+        Ok(CanvasExportRequest {
+            canvas: self.scene.canvas.clone(),
+            theme: self.theme,
+            root: self.files.root().to_path_buf(),
+            target: free_png_path(&self.path),
+            files: self.files.clone(),
+        })
+    }
+
     /// Exports the canvas as `<name>.png` beside the `.canvas` file, or as
     /// `<name> 1.png` and so on when that name is taken, and records the result
     /// in the status line.
@@ -169,6 +208,15 @@ impl CanvasView {
             }
         }
     }
+}
+
+/// What the UI thread hands to a background canvas export.
+pub(crate) struct CanvasExportRequest {
+    pub(crate) canvas: Canvas,
+    pub(crate) theme: crate::theme::Theme,
+    pub(crate) root: PathBuf,
+    pub(crate) target: PathBuf,
+    pub(crate) files: crate::vault_files::VaultFiles,
 }
 
 /// The first free `<name>.png` beside the canvas, numbered as pasted
@@ -448,10 +496,7 @@ impl Ctx<'_> {
     }
 
     fn grid(&self, raster: &mut Raster) {
-        let mut spacing = GRID;
-        while spacing < MIN_DOT_SPACING {
-            spacing *= 2.0;
-        }
+        let spacing = grid_spacing(f64::from(self.ratio));
         let radius = (DOT_RADIUS * f64::from(self.ratio)) as f32;
         let mut pb = PathBuilder::new();
         let mut y = (self.area.y / spacing).floor() * spacing;
@@ -898,4 +943,31 @@ fn truncate_to_width(raster: &Raster, weight: Weight, text: &str, size: f32, wid
     }
     cut.push('…');
     cut
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MIN_DOT_SPACING, MAX_PIXELS, export_ratio, grid_spacing};
+
+    #[test]
+    fn a_large_canvas_is_bounded_in_side_and_pixels() {
+        let small = export_ratio(400.0, 300.0);
+        assert!((small - 1.0).abs() < f64::EPSILON);
+
+        let wide = export_ratio(100_000.0, 10.0);
+        assert!(100_000.0 * wide <= 16384.0 + 0.001);
+
+        let huge = export_ratio(1_000_000.0, 1_000_000.0);
+        let pixels = 1_000_000.0 * huge * 1_000_000.0 * huge;
+        assert!(pixels <= MAX_PIXELS * 1.001, "{pixels}");
+    }
+
+    #[test]
+    fn dot_spacing_scales_with_the_export_ratio() {
+        for ratio in [1.0, 0.016, 0.001] {
+            let spacing = grid_spacing(ratio);
+            assert!(spacing * ratio >= MIN_DOT_SPACING);
+            assert!((spacing / 2.0) * ratio < MIN_DOT_SPACING);
+        }
+    }
 }

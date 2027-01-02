@@ -49,6 +49,7 @@ use crate::theme::{FONT_UI_SMALL, LINE_HEIGHT_NORMAL, RADIUS_L, RADIUS_M, RADIUS
 
 pub mod embed;
 mod export;
+pub(crate) use export::export_png;
 mod interaction;
 mod paint;
 mod render;

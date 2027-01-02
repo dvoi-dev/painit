@@ -3,6 +3,7 @@ use super::{
     NoteId, NotePath, NoteUpdate, Path, RenamePlan, Session, SessionError, Tab, TabId,
     notes_linking_into, notes_linking_to, plan_folder_move, plan_rename,
 };
+use painit_core::{canvas_update_for_folder_move, canvas_update_for_rename};
 
 impl Session {
     /// Creates a new note, populates it with a heading, and opens it.
@@ -250,10 +251,17 @@ impl Session {
             }
         };
         self.check_updates_apply(&root, &updates)?;
+        let canvas_updates = if updates_links {
+            self.plan_canvas_folder_move(&root, &from_prefix, &to_prefix)?
+        } else {
+            Vec::new()
+        };
+        self.apply_canvas_updates(&root, &canvas_updates)?;
 
-        self.backend
-            .rename_folder(&root, from_norm, to_norm)
-            .map_err(SessionError::Backend)?;
+        if let Err(error) = self.backend.rename_folder(&root, from_norm, to_norm) {
+            self.restore_canvas_updates(&root, &canvas_updates);
+            return Err(SessionError::Backend(error));
+        }
         let moved_path = |note: &NoteId| {
             note.as_str().strip_prefix(&from_prefix).map_or_else(
                 || NotePath::parse(note.as_str()),
@@ -269,6 +277,7 @@ impl Session {
                     }
                 }
                 let _ = self.backend.rename_folder(&root, to_norm, from_norm);
+                self.restore_canvas_updates(&root, &canvas_updates);
                 return Err(SessionError::Backend(error));
             }
         }
@@ -379,6 +388,11 @@ impl Session {
     ) -> Result<NoteId, SessionError> {
         painit_core::validate_visible_note_path(&new_path)?;
         let (root, from_path, plan) = self.prepare_rename_plan(from, &new_path)?;
+        let canvas_updates = if self.updates_links() {
+            self.plan_canvas_rename(&root, from_path.as_str(), new_path.as_str())?
+        } else {
+            Vec::new()
+        };
 
         self.backend
             .rename_note(&root, &from_path, &new_path)
@@ -402,6 +416,10 @@ impl Session {
                 return Err(SessionError::Backend(error));
             }
             applied.push(update);
+        }
+        if let Err(error) = self.apply_canvas_updates(&root, &canvas_updates) {
+            self.rollback_rename(&root, from, &from_path, &new_path, &applied);
+            return Err(error);
         }
 
         let (new_id, title) = self.commit_rename_updates(from, &new_path, &plan)?;
@@ -694,6 +712,109 @@ impl Session {
             .open_note(copied_id.clone(), document.title.clone())?;
         self.status = format!("Duplicated to {}", path.as_str());
         Ok(copied_id)
+    }
+
+    /// Plans rewrites of `.canvas` cards that point at a renamed note.
+    fn plan_canvas_rename(
+        &self,
+        root: &Path,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<(String, String, String)>, SessionError> {
+        let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+        let mut updates = Vec::new();
+        for attachment in context.index.attachments() {
+            if !attachment.ends_with(".canvas") {
+                continue;
+            }
+            let Some(text) = self
+                .backend
+                .read_attachment_text(root, attachment)
+                .map_err(SessionError::Backend)?
+            else {
+                continue;
+            };
+            if let Some(rewritten) =
+                canvas_update_for_rename(&text, &context.index, attachment, from, to)
+            {
+                updates.push((attachment.to_owned(), text, rewritten));
+            }
+        }
+        Ok(updates)
+    }
+
+    /// Plans rewrites of `.canvas` cards after a folder move.
+    fn plan_canvas_folder_move(
+        &self,
+        root: &Path,
+        from_prefix: &str,
+        to_prefix: &str,
+    ) -> Result<Vec<(String, String, String)>, SessionError> {
+        let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+        let mut updates = Vec::new();
+        for attachment in context.index.attachments() {
+            if !attachment.ends_with(".canvas") {
+                continue;
+            }
+            let Some(text) = self
+                .backend
+                .read_attachment_text(root, attachment)
+                .map_err(SessionError::Backend)?
+            else {
+                continue;
+            };
+            if let Some(rewritten) = canvas_update_for_folder_move(
+                &text,
+                &context.index,
+                attachment,
+                from_prefix,
+                to_prefix,
+            ) {
+                updates.push((attachment.to_owned(), text, rewritten));
+            }
+        }
+        Ok(updates)
+    }
+
+    /// Writes planned canvas rewrites after checking each file is unchanged
+    /// since it was read. On failure, earlier rewrites are put back.
+    fn apply_canvas_updates(
+        &self,
+        root: &Path,
+        updates: &[(String, String, String)],
+    ) -> Result<(), SessionError> {
+        for (done, (path, original, rewritten)) in updates.iter().enumerate() {
+            let current = self
+                .backend
+                .read_attachment_text(root, path)
+                .map_err(SessionError::Backend)?;
+            if current.as_deref() != Some(original.as_str()) {
+                let expected = NoteContent::new(original.clone()).digest();
+                let observed = NoteContent::new(current.unwrap_or_default()).digest();
+                let note = NoteId::new(path.clone()).map_err(|error| {
+                    SessionError::Backend(BackendError::InvalidPath {
+                        message: error.to_string(),
+                    })
+                })?;
+                self.restore_canvas_updates(root, &updates[..done]);
+                return Err(SessionError::Conflict(ConflictError::ExternalModification {
+                    note,
+                    expected,
+                    observed,
+                }));
+            }
+            if let Err(error) = self.backend.replace_file(root, path, rewritten.as_bytes()) {
+                self.restore_canvas_updates(root, &updates[..done]);
+                return Err(SessionError::Backend(error));
+            }
+        }
+        Ok(())
+    }
+
+    fn restore_canvas_updates(&self, root: &Path, updates: &[(String, String, String)]) {
+        for (path, original, _) in updates.iter().rev() {
+            let _ = self.backend.replace_file(root, path, original.as_bytes());
+        }
     }
 
     pub(super) fn rollback_rename(

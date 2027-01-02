@@ -616,14 +616,15 @@ impl UiBackend for MemoryBackend {
     fn save_vault_settings(
         &self,
         _root: &Path,
+        _previous: &VaultSettings,
         settings: &VaultSettings,
-    ) -> Result<(), BackendError> {
+    ) -> Result<VaultSettings, BackendError> {
         *self.settings.lock().unwrap() = settings.clone();
-        Ok(())
+        Ok(settings.clone())
     }
 
-    fn load_keychain(&self, _root: &Path) -> painit_core::Keychain {
-        self.keychain.lock().unwrap().clone()
+    fn load_keychain(&self, _root: &Path) -> Result<painit_core::Keychain, BackendError> {
+        Ok(self.keychain.lock().unwrap().clone())
     }
 
     fn save_keychain(
@@ -948,7 +949,14 @@ impl UiBackend for MemoryBackend {
     }
 
     /// Views read their files from disk, so their tests use a real folder.
+    /// Attachments seeded in memory are updated there instead.
     fn replace_file(&self, root: &Path, path: &str, bytes: &[u8]) -> Result<(), BackendError> {
+        let mut attachments = self.attachments.lock().unwrap();
+        if let Some(stored) = attachments.get_mut(path) {
+            *stored = bytes.to_vec();
+            return Ok(());
+        }
+        drop(attachments);
         let target = root.join(path);
         std::fs::create_dir_all(target.parent().unwrap()).unwrap();
         std::fs::write(target, bytes).map_err(|error| BackendError::Io {
@@ -1429,6 +1437,7 @@ pub(crate) fn session_at(
             obsidian_plugins: Vec::new(),
             settings,
             keychain: painit_core::Keychain::default(),
+            keychain_error: None,
             diagnostics: Vec::new(),
             cache_meta: BTreeMap::new(),
             cache_stats: CacheLoadStats::default(),

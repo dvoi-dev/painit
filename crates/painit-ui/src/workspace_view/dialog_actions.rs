@@ -891,11 +891,37 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        self.status = match view.update(cx, crate::canvas_view::CanvasView::export_image) {
-            Ok(path) => format!("Exported {}", path.display()),
-            Err(error) => error,
+        let request = view.read_with(cx, |view, _| view.export_request());
+        let request = match request {
+            Ok(request) => request,
+            Err(error) => {
+                self.status = error;
+                cx.notify();
+                return;
+            }
         };
+        self.status = "Exporting canvas image…".to_owned();
         cx.notify();
+        let task = cx.background_spawn(async move {
+            let bytes = crate::canvas_view::export_png(
+                &request.canvas,
+                request.theme,
+                &request.root,
+            )?;
+            request.files.replace(&request.target, &bytes)?;
+            Ok::<PathBuf, String>(request.target)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.status = match result {
+                    Ok(path) => format!("Exported {}", path.display()),
+                    Err(error) => error,
+                };
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn set_note_tabs_dirty(&mut self, note: &NoteId, change: TabDirty) {
