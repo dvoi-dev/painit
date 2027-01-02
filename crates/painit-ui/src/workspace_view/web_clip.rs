@@ -34,15 +34,23 @@ impl WorkspaceView {
         }
         let backend = Arc::clone(&self.backend);
         let fetch_url = text.clone();
+        let vault_epoch = self.session.cache_key().vault_epoch;
         self.status = format!("Fetching {text}…");
         let task = cx.background_spawn(async move { backend.fetch_url_html(&fetch_url) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(html) => this.create_web_clip_from_html(&html, Some(&text), cx),
-                Err(error) => {
-                    this.status = format!("Could not clip URL: {error}");
+            let _ = this.update(cx, |this, cx| {
+                if this.session.cache_key().vault_epoch != vault_epoch {
+                    this.status = "Vault changed while the web clip was fetching".to_owned();
                     cx.notify();
+                    return;
+                }
+                match result {
+                    Ok(html) => this.create_web_clip_from_html(&html, Some(&text), cx),
+                    Err(error) => {
+                        this.status = format!("Could not clip URL: {error}");
+                        cx.notify();
+                    }
                 }
             });
         })
@@ -99,9 +107,10 @@ impl WorkspaceView {
         match self.session.create_note_with_content(path, markdown) {
             Ok(note) => {
                 self.file_selection = Some(note);
-                self.overlay = Overlay::None;
-                self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
-                self.pending_focus = Some(self.note_focus_target());
+                if matches!(self.overlay, Overlay::None) {
+                    self.sync_editor(EditorSyncMode::PreserveIfUnchanged, cx);
+                    self.pending_focus = Some(self.note_focus_target());
+                }
                 self.status = self.session.status().to_owned();
                 self.schedule_index_cache_flush(cx);
             }

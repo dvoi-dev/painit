@@ -171,7 +171,7 @@ use file_tree::{
     FileSortOrder, build_file_tree_rows_sorted, collect_ancestor_folders, is_hidden_vault_path,
 };
 use helpers::{
-    BookmarkTarget, ExternalKind, TabDirty, add_days, add_minutes, collect_preview_notes,
+    BookmarkTarget, ExternalKind, TabDirty, add_days, add_minutes, collect_preview_notes, collect_preview_notes_for,
     collect_text_inputs, ellipsis_label, external_kind, focus_target_for_view, git_time,
     has_markdown_extension, heading_at_line, highlighted_text, join_folder_child, link_written,
     local_now, now_millis, obsidian_open_url, overlay_focus_target, plugin_input_value_changed,

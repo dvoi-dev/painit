@@ -157,6 +157,9 @@ impl WorkspaceView {
 
     /// Starts the freshly installed executable and quits this process.
     pub(super) fn restart_after_update(&mut self, cx: &mut Context<Self>) {
+        if self.block_while_replacing(cx) {
+            return;
+        }
         let UpdateState::Installed { version, .. } = self.update_state.clone() else {
             return;
         };
