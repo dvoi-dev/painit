@@ -903,11 +903,8 @@ impl WorkspaceView {
         self.status = "Exporting canvas image…".to_owned();
         cx.notify();
         let task = cx.background_spawn(async move {
-            let bytes = crate::canvas_view::export_png(
-                &request.canvas,
-                request.theme,
-                &request.root,
-            )?;
+            let bytes =
+                crate::canvas_view::export_png(&request.canvas, request.theme, &request.root)?;
             request.files.replace(&request.target, &bytes)?;
             Ok::<PathBuf, String>(request.target)
         });

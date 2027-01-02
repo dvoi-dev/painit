@@ -870,7 +870,10 @@ impl BasesView {
             return value;
         };
         match self.types.property_type(property) {
-            Some("number") => text.trim().parse::<f64>().map_or(value, SelectionValue::Number),
+            Some("number") => text
+                .trim()
+                .parse::<f64>()
+                .map_or(value, SelectionValue::Number),
             Some("checkbox") => {
                 let trimmed = text.trim();
                 if trimmed.eq_ignore_ascii_case("true") {

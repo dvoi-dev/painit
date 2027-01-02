@@ -485,7 +485,14 @@ fn composing_and_creating_never_overwrite_unseen_changes() {
     for target in [&b, &new] {
         assert!(
             session
-                .extract_from_note(&note, 0..4, "pick", target, Placement::Append, Replacement::None)
+                .extract_from_note(
+                    &note,
+                    0..4,
+                    "pick",
+                    target,
+                    Placement::Append,
+                    Replacement::None
+                )
                 .is_err()
         );
     }

@@ -296,8 +296,7 @@ impl WorkspaceView {
             target,
             place,
             Replacement::Link,
-        )
-        {
+        ) {
             Ok(extraction) => {
                 self.note_histories.remove(source);
                 self.preview_cache.remove(source);

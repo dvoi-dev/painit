@@ -558,10 +558,7 @@ fn probe_declared_number_and_checkbox_are_not_quoted(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn probe_property_case(cx: &mut TestAppContext) {
-    let directory = vault(&[
-        ("a.md", "---\nStatus: todo\n---\n"),
-        ("t.base", PLAIN),
-    ]);
+    let directory = vault(&[("a.md", "---\nStatus: todo\n---\n"), ("t.base", PLAIN)]);
     let view = open(cx, directory.path());
     assert_eq!(cells(&view, cx), [["a", "todo"]]);
     view.update(cx, |view, cx| {

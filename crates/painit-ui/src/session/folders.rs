@@ -797,11 +797,13 @@ impl Session {
                     })
                 })?;
                 self.restore_canvas_updates(root, &updates[..done]);
-                return Err(SessionError::Conflict(ConflictError::ExternalModification {
-                    note,
-                    expected,
-                    observed,
-                }));
+                return Err(SessionError::Conflict(
+                    ConflictError::ExternalModification {
+                        note,
+                        expected,
+                        observed,
+                    },
+                ));
             }
             if let Err(error) = self.backend.replace_file(root, path, rewritten.as_bytes()) {
                 self.restore_canvas_updates(root, &updates[..done]);

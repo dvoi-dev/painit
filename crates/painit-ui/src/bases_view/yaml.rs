@@ -925,11 +925,7 @@ mod tests {
     #[test]
     fn top_level_write_uses_the_existing_key_casing() {
         let source = "---\nStatus: todo\nother: 1\n---\nbody\n";
-        let updated = set_top_value(
-            source,
-            "status",
-            &PropertyValue::Text("done".to_owned()),
-        );
+        let updated = set_top_value(source, "status", &PropertyValue::Text("done".to_owned()));
         assert_eq!(updated, "---\nStatus: done\nother: 1\n---\nbody\n");
     }
 

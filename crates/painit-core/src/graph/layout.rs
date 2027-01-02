@@ -56,12 +56,7 @@ impl Forces {
             center: clamp_force(config.center_strength, default.center, 0.0, 1.0),
             repel: clamp_force(config.repel_strength, default.repel, 0.0, 20.0),
             link: clamp_force(config.link_strength, default.link, 0.0, 1.0),
-            link_distance: clamp_force(
-                config.link_distance,
-                default.link_distance,
-                30.0,
-                500.0,
-            ),
+            link_distance: clamp_force(config.link_distance, default.link_distance, 30.0, 500.0),
         }
     }
 
@@ -735,7 +730,12 @@ mod tests {
         for _ in 0..300 {
             layout.step();
         }
-        assert!(layout.bodies.iter().all(|body| body.x.is_finite() && body.y.is_finite()));
+        assert!(
+            layout
+                .bodies
+                .iter()
+                .all(|body| body.x.is_finite() && body.y.is_finite())
+        );
     }
 
     #[test]

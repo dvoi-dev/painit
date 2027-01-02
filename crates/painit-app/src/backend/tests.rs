@@ -1218,14 +1218,22 @@ fn keychain_round_trips_and_feeds_plugin_secrets() {
     fs::create_dir_all(&root).expect("vault root");
     let backend = plugin_backend(workspace.path()).with_config_dir(config.path().to_path_buf());
 
-    assert!(backend.load_keychain(&root).expect("load keychain").is_empty());
+    assert!(
+        backend
+            .load_keychain(&root)
+            .expect("load keychain")
+            .is_empty()
+    );
     let mut keychain = painit_core::Keychain::new();
     keychain.set("API key", "sk-test").expect("valid secret");
     backend
         .save_keychain(&root, &keychain)
         .expect("save keychain");
     assert_eq!(
-        backend.load_keychain(&root).expect("load keychain").get("API key"),
+        backend
+            .load_keychain(&root)
+            .expect("load keychain")
+            .get("API key"),
         Some("sk-test")
     );
 

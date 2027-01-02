@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::{
-    Backlink, CanvasBacklink, ExternalKind, FileSortOrder, FootnoteSummary, HashMap, MentionMatch,
-    MentionSection, NoteId, NotePath, OnOff, OutlineEntry, PaletteEntry, PaletteMode,
+    Backlink, CanvasBacklink, CommandId, ExternalKind, FileSortOrder, FootnoteSummary, HashMap,
+    MentionMatch, MentionSection, NoteId, NotePath, OnOff, OutlineEntry, PaletteEntry, PaletteMode,
     ParsedMarkdown, PluginId, PropertyRow, SearchResult, SearchSortOrder, TagNode, UiBackend,
     UiPanel, VaultCacheKey, VaultIndex, VaultPropertyEntry,
 };
@@ -42,10 +42,31 @@ pub(super) struct PaletteCacheKey {
     pub(super) query: String,
 }
 
+/// Plugin catalog state and active note path that decide command availability.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PluginCommandAvailabilityKey {
+    pub(super) vault_epoch: u64,
+    pub(super) plugin_generation: u64,
+    pub(super) active_path: Option<String>,
+}
+
+/// Whether each plugin command is available for the checked active note.
+pub(super) type PluginCommandAvailability = BTreeMap<PluginId, BTreeMap<CommandId, bool>>;
+
+/// Availability snapshot computed off the UI thread and the inputs it covers.
+#[derive(Debug, Clone)]
+pub(super) struct CachedCommandAvailability {
+    pub(super) key: PluginCommandAvailabilityKey,
+    pub(super) availability: Arc<PluginCommandAvailability>,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct PaletteCache {
     pub(super) key: Option<PaletteCacheKey>,
     pub(super) entries: Vec<PaletteEntry>,
+    /// Plugin command checks last completed in the background.
+    pub(super) command_availability: Option<CachedCommandAvailability>,
+    pub(super) command_availability_pending: Option<PluginCommandAvailabilityKey>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,8 +276,36 @@ pub(super) struct BacklinkGroupsKey {
 
 #[derive(Debug, Clone)]
 pub(super) struct CachedPreview {
+    pub(super) vault_epoch: u64,
     pub(super) revision: u64,
     pub(super) plugins: u64,
+    pub(super) source_path: Option<String>,
     pub(super) options: crate::preview::ReadingOptions,
+    /// Whether `parsed` came from plugin-transformed Markdown.
+    pub(super) transformed: bool,
     pub(super) parsed: ParsedMarkdown,
+}
+
+/// Inputs that decide one note's Wasm-transformed Markdown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct MarkdownTransformKey {
+    pub(super) vault_epoch: u64,
+    pub(super) plugin_generation: u64,
+    pub(super) note: NoteId,
+    pub(super) revision: u64,
+    pub(super) source_path: Option<String>,
+}
+
+/// Plugin-transformed Markdown cached for one note revision.
+#[derive(Debug, Clone)]
+pub(super) struct CachedMarkdownTransform {
+    pub(super) key: MarkdownTransformKey,
+    pub(super) transformed: Arc<String>,
+}
+
+/// Cached Markdown transforms and the jobs still computing them.
+#[derive(Debug, Default)]
+pub(super) struct MarkdownTransformCache {
+    pub(super) entries: HashMap<NoteId, CachedMarkdownTransform>,
+    pub(super) pending: HashMap<NoteId, MarkdownTransformKey>,
 }

@@ -947,7 +947,7 @@ fn truncate_to_width(raster: &Raster, weight: Weight, text: &str, size: f32, wid
 
 #[cfg(test)]
 mod tests {
-    use super::{MIN_DOT_SPACING, MAX_PIXELS, export_ratio, grid_spacing};
+    use super::{MAX_PIXELS, MIN_DOT_SPACING, export_ratio, grid_spacing};
 
     #[test]
     fn a_large_canvas_is_bounded_in_side_and_pixels() {

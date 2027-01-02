@@ -171,23 +171,24 @@ use file_tree::{
     FileSortOrder, build_file_tree_rows_sorted, collect_ancestor_folders, is_hidden_vault_path,
 };
 use helpers::{
-    BookmarkTarget, ExternalKind, TabDirty, add_days, add_minutes, collect_preview_notes, collect_preview_notes_for,
-    collect_text_inputs, ellipsis_label, external_kind, focus_target_for_view, git_time,
-    has_markdown_extension, heading_at_line, highlighted_text, join_folder_child, link_written,
-    local_now, now_millis, obsidian_open_url, overlay_focus_target, plugin_input_value_changed,
-    plugin_panel_epoch_matches, property_icon, prune_plugin_input_maps, rank_command_entries,
-    recovery_time, remap_folder_entry, remap_folder_note_id, remap_note_map,
-    resolve_bookmark_target, resolve_file_selection, resolve_inline_folder_target,
-    restore_workspace_node, search_field_label, stamp_from, status_statistics_labels,
-    step_list_selection, strip_markdown_extension, subpath_line, system_path, with_toggled_task,
-    workspace_node_value,
+    BookmarkTarget, ExternalKind, TabDirty, add_days, add_minutes, collect_preview_notes,
+    collect_preview_notes_for, collect_text_inputs, ellipsis_label, external_kind,
+    focus_target_for_view, git_time, has_markdown_extension, heading_at_line, highlighted_text,
+    join_folder_child, link_written, local_now, now_millis, obsidian_open_url,
+    overlay_focus_target, plugin_input_value_changed, plugin_panel_epoch_matches, property_icon,
+    prune_plugin_input_maps, rank_command_entries, recovery_time, remap_folder_entry,
+    remap_folder_note_id, remap_note_map, resolve_bookmark_target, resolve_file_selection,
+    resolve_inline_folder_target, restore_workspace_node, search_field_label, stamp_from,
+    status_statistics_labels, step_list_selection, strip_markdown_extension, subpath_line,
+    system_path, with_toggled_task, workspace_node_value,
 };
 use page_preview::{PagePreview, PagePreviewTarget};
 use pane_cache::{
     BacklinkCacheKey, BacklinkGroupsKey, BacklinkTimes, CachedPreview, CalendarCacheKey,
     DocBacklinkCache, DocBacklinkCacheKey, FileTreeCacheKey, FileTreeRow, FootnoteCacheKey,
-    IndexCacheKey, MentionCache, MentionCacheKey, PaletteCache, PaletteCacheKey, PaneDocument,
-    PanelState, SearchCacheKey, SidebarCache, SidebarJobSnapshot, StatusStatistics,
+    IndexCacheKey, MarkdownTransformCache, MentionCache, MentionCacheKey, PaletteCache,
+    PaletteCacheKey, PaneDocument, PanelState, SearchCacheKey, SidebarCache, SidebarJobSnapshot,
+    StatusStatistics,
 };
 use pane_options::{BacklinkPaneState, DocBacklinkState};
 use preview_embeds::PreviewEmbedResolver;
@@ -862,6 +863,8 @@ pub struct WorkspaceView {
     /// one was recorded on.
     note_histories: HashMap<NoteId, (u64, TextAreaHistory)>,
     preview_cache: HashMap<NoteId, CachedPreview>,
+    /// Plugin-transformed Markdown computed off the UI thread.
+    markdown_transforms: MarkdownTransformCache,
     palette_cache: PaletteCache,
     sidebar_cache: SidebarCache,
     search_debounce_task: Option<Task<()>>,
@@ -1525,6 +1528,7 @@ impl WorkspaceView {
             editor_generation: 0,
             note_histories: HashMap::new(),
             preview_cache: HashMap::new(),
+            markdown_transforms: MarkdownTransformCache::default(),
             palette_cache: PaletteCache::default(),
             sidebar_cache: SidebarCache::default(),
             search_debounce_task: None,

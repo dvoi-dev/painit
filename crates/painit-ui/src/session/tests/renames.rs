@@ -402,10 +402,8 @@ fn hidden_to_visible_chain_reads_final_target_once_without_diagnostics() {
 
 #[test]
 fn renaming_a_note_rewrites_canvas_file_and_text_cards() {
-    let (backend, mut session) = super::test_support::session_with(
-        &[("Plan.md", "# Plan\n")],
-        VaultSettings::default(),
-    );
+    let (backend, mut session) =
+        super::test_support::session_with(&[("Plan.md", "# Plan\n")], VaultSettings::default());
     let canvas = r#"{"nodes":[{"id":"f","type":"file","file":"Plan.md","x":0,"y":0,"width":100,"height":100},{"id":"t","type":"text","text":"See [[Plan]]","x":0,"y":0,"width":100,"height":100}],"edges":[]}"#;
     backend.set_attachment_text("Board.canvas", canvas);
     super::test_support::add_attachment(&mut session, "Board.canvas");
@@ -416,7 +414,11 @@ fn renaming_a_note_rewrites_canvas_file_and_text_cards() {
 
     let text = String::from_utf8(backend.attachment("Board.canvas").unwrap()).unwrap();
     let canvas = painit_core::Canvas::from_json(&text).unwrap();
-    assert_eq!(canvas.nodes[0].file.as_deref(), Some("Renamed.md"), "{text}");
+    assert_eq!(
+        canvas.nodes[0].file.as_deref(),
+        Some("Renamed.md"),
+        "{text}"
+    );
     assert!(
         canvas.nodes[1]
             .text

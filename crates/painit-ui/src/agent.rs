@@ -1743,7 +1743,7 @@ mod tests {
                 obsidian_plugins: Vec::new(),
                 settings: VaultSettings::default(),
                 keychain: painit_core::Keychain::default(),
-            keychain_error: None,
+                keychain_error: None,
                 diagnostics: Vec::new(),
                 cache_meta: std::collections::BTreeMap::new(),
                 cache_stats: painit_core::CacheLoadStats::default(),

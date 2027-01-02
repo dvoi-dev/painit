@@ -257,7 +257,6 @@ pub fn plan_folder_move(index: &VaultIndex, from: &str, to: &str) -> Vec<NoteUpd
     relink(index, &moved, BareNames::Keep)
 }
 
-
 /// Rewrites the cards of a `.canvas` file after a note is renamed.
 ///
 /// Returns the new canvas JSON when a file card or a wikilink in a text card
@@ -314,8 +313,7 @@ fn relink_canvas(
                 let Some(card) = node.text.as_deref() else {
                     continue;
                 };
-                if let Some(rewritten) =
-                    rewrite_canvas_text(card, index, canvas_path, moved, bare)
+                if let Some(rewritten) = rewrite_canvas_text(card, index, canvas_path, moved, bare)
                 {
                     node.text = Some(rewritten);
                     changed = true;
