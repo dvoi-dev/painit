@@ -10,7 +10,10 @@ use serde_json::{Map, Value};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandPaletteConfig {
     /// Pinned command ids, in the order the palette lists them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ///
+    /// Always serialized, even when empty: a merged write keeps a key the
+    /// fresh value omits, so clearing the list has to write `"pinned": []`.
+    #[serde(default)]
     pub pinned: Vec<String>,
     /// Keys this crate does not model, kept for the round trip.
     #[serde(flatten)]
@@ -31,6 +34,16 @@ mod tests {
     use crate::settings::{parse_config, write_config};
 
     #[test]
+    fn probe_unpin_last() {
+        let disk = r#"{"pinned":["a"]}"#;
+        let mut config: CommandPaletteConfig = parse_config(disk).unwrap();
+        config.pinned.clear();
+        let out = write_config(Some(disk), &config).unwrap();
+        let back: CommandPaletteConfig = parse_config(&out).unwrap();
+        assert!(back.pinned.is_empty(), "{out}");
+    }
+
+    #[test]
     fn command_palette_config_round_trips_and_keeps_unknown_keys() {
         let text = concat!(
             "{\n",
@@ -49,6 +62,9 @@ mod tests {
 
         let defaults = CommandPaletteConfig::default();
         assert_eq!(defaults.pinned.len(), 0);
-        assert_eq!(write_config(None, &defaults).unwrap().trim(), "{}");
+        assert_eq!(
+            write_config(None, &defaults).unwrap().trim(),
+            "{\n  \"pinned\": []\n}"
+        );
     }
 }
