@@ -3,8 +3,9 @@
 //! The running window owns the index, drafts, and local history, so an agent
 //! write goes through the session instead of touching the vault on its own.
 //! Every change to an existing note snapshots the earlier text to local
-//! history first, and a note with unsaved edits is refused rather than
-//! overwritten.
+//! history first. A note with unsaved edits is refused rather than
+//! overwritten, and so is one whose file changed on disk since the session
+//! cached it.
 
 use super::{Document, Note, NoteContent, NoteId, NotePath, Session, SessionError};
 
@@ -25,13 +26,18 @@ pub struct AgentWrite {
 
 impl Session {
     /// Returns the text a local write tool may change, refusing a note with
-    /// unsaved edits.
+    /// unsaved edits or a cached copy that changed on disk since the session
+    /// read it.
     ///
     /// # Errors
     ///
     /// Returns [`SessionError::NoVault`], [`SessionError::NoteNotFound`] for
-    /// an unindexed note, [`SessionError::InvalidRequest`] when the note has
-    /// unsaved edits or a vault-wide replacement is running, or
+    /// an unindexed note or one removed from disk,
+    /// [`SessionError::InvalidRequest`] when the note has unsaved edits or a
+    /// vault-wide replacement is running,
+    /// [`SessionError::Conflict`] with
+    /// [`painit_core::ConflictError::ExternalModification`] when the file
+    /// changed on disk since the session cached it, or
     /// [`SessionError::Backend`] when an unloaded note cannot be read.
     pub fn agent_editable_text(&mut self, note: &NoteId) -> Result<String, SessionError> {
         let path = self
@@ -50,8 +56,9 @@ impl Session {
                 path.as_str()
             )));
         }
-        self.ensure_note_loaded_with_error(note)
-            .map(|content| content.as_str().to_owned())
+        let content = self.ensure_note_loaded_with_error(note)?;
+        self.check_unchanged_on_disk(note, &path)?;
+        Ok(content.as_str().to_owned())
     }
 
     /// Checks that a new note can be created at `path`.
@@ -126,8 +133,10 @@ impl Session {
     ///
     /// Returns [`SessionError::NoVault`], [`SessionError::NoteNotFound`],
     /// [`SessionError::InvalidRequest`] when the note has unsaved edits or a
-    /// replacement is running, [`SessionError::Backend`] when the snapshot or
-    /// write fails, and [`SessionError::Index`] when the index update fails.
+    /// replacement is running, [`SessionError::Conflict`] when the file changed
+    /// on disk since the session cached it, [`SessionError::Backend`] when the
+    /// snapshot or write fails, and [`SessionError::Index`] when the index
+    /// update fails.
     pub fn agent_replace_note(
         &mut self,
         note: &NoteId,

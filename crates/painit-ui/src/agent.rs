@@ -1574,6 +1574,49 @@ mod tests {
     }
 
     #[test]
+    fn probe_agent_write_keeps_external_edit() {
+        use crate::backend::UiBackend as _;
+        let (backend, mut session) = session_with(&[("a.md", "old\n")], write_settings());
+        let path = painit_core::NotePath::parse("a.md").expect("path");
+        let root = std::path::Path::new("/mock-vault");
+        backend
+            .write_note(root, &path, &painit_core::NoteContent::new("external\n"))
+            .expect("the external write");
+
+        let note = painit_core::NoteId::from_path(&path);
+        let replaced = session.agent_replace_note(&note, "agent\n".to_owned());
+        assert!(
+            matches!(
+                replaced,
+                Err(crate::session::SessionError::Conflict(
+                    painit_core::ConflictError::ExternalModification { .. }
+                ))
+            ),
+            "{replaced:?}"
+        );
+        assert_eq!(backend.note("a.md").as_deref(), Some("external\n"));
+
+        for dry_run in [false, true] {
+            let appended = answer(
+                &mut session,
+                &request(
+                    "append_note",
+                    json!({"note": "a", "content": "agent\n", "dry_run": dry_run}),
+                ),
+            );
+            assert!(!appended.ok);
+            assert!(
+                appended
+                    .error
+                    .unwrap_or_default()
+                    .contains("modified on disk"),
+                "dry_run={dry_run}"
+            );
+        }
+        assert_eq!(backend.note("a.md").as_deref(), Some("external\n"));
+    }
+
+    #[test]
     fn writes_refuse_unsaved_edits_and_update_a_clean_draft() {
         let (backend, mut session) = session_with(&[("A.md", "saved\n")], write_settings());
         let path = painit_core::NotePath::parse("A.md").expect("path");
@@ -1700,6 +1743,7 @@ mod tests {
                 obsidian_plugins: Vec::new(),
                 settings: VaultSettings::default(),
                 keychain: painit_core::Keychain::default(),
+            keychain_error: None,
                 diagnostics: Vec::new(),
                 cache_meta: std::collections::BTreeMap::new(),
                 cache_stats: painit_core::CacheLoadStats::default(),
