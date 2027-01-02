@@ -42,7 +42,7 @@ use painit_core::composer::properties::{
 };
 use painit_core::frontmatter::MetadataValue;
 use painit_core::index::VaultIndex;
-use painit_core::markdown::Document;
+use painit_core::markdown::{Document, WarningKind};
 use painit_core::note::{Note, NoteContent, NoteId, NotePath};
 use painit_core::settings::TypesConfig;
 
@@ -60,9 +60,35 @@ use crate::vault_files::VaultFiles;
 use scan::{Scanned, load_base, resolve_path, scan_view, yaml_properties};
 use table::{
     Item, card_items, cell_display, column_editable, list_items, list_marker, row_body_cells,
-    row_title, sections,
+    row_editable, row_title, sections,
 };
 use yaml::{write_note_properties, write_note_property};
+
+/// Loads `text` into the cell editor with no history of its own, caret at the
+/// end.
+///
+/// The editor is one instance shared by every cell, so a kept undo history
+/// would let Ctrl+Z in one cell bring back the value of the cell edited before
+/// it, which Enter then writes into the open cell's note.
+fn load_editor_text(editor: &mut TextArea, text: &str, cx: &mut Context<TextArea>) {
+    editor.load_content(text, cx);
+    let end = end_position(editor.content());
+    editor.set_cursor_position(end, cx);
+}
+
+/// The caret position just past the last character of `text`.
+fn end_position(text: &str) -> painit_core::CursorPosition {
+    let mut position = painit_core::CursorPosition { line: 1, column: 1 };
+    for character in text.chars() {
+        if character == '\n' {
+            position.line = position.line.saturating_add(1);
+            position.column = 1;
+        } else {
+            position.column = position.column.saturating_add(1);
+        }
+    }
+    position
+}
 
 /// Vault files larger than this are skipped: a Bases view is a note index, not
 /// a binary attachment browser.
@@ -811,7 +837,14 @@ impl BasesView {
         let mut changes = Vec::new();
         for row in rows {
             let note_path = row.note_path;
-            let values = row.values;
+            let values: Vec<(String, SelectionValue)> = row
+                .values
+                .into_iter()
+                .map(|(name, value)| {
+                    let value = self.coerce_value(&name, value);
+                    (name, value)
+                })
+                .collect();
             let shown = self.shown_values(&note_path, values.iter().map(|(name, _)| name.as_str()));
             match self.write_and_record(&note_path, &shown, |files, note| {
                 write_note_properties(files, note, &values)
@@ -828,6 +861,28 @@ impl BasesView {
         }
         self.editing = None;
         changes
+    }
+
+    /// A pasted or pasted-like text value in a property `types.json` declares
+    /// as number or checkbox, written with that type rather than quoted.
+    fn coerce_value(&self, property: &str, value: SelectionValue) -> SelectionValue {
+        let SelectionValue::Text(text) = &value else {
+            return value;
+        };
+        match self.types.property_type(property) {
+            Some("number") => text.trim().parse::<f64>().map_or(value, SelectionValue::Number),
+            Some("checkbox") => {
+                let trimmed = text.trim();
+                if trimmed.eq_ignore_ascii_case("true") {
+                    SelectionValue::Checkbox(true)
+                } else if trimmed.eq_ignore_ascii_case("false") {
+                    SelectionValue::Checkbox(false)
+                } else {
+                    value
+                }
+            }
+            _ => value,
+        }
     }
 
     /// What the table shows for `properties` of the note at `note_path`.
@@ -892,6 +947,16 @@ impl BasesView {
         let note = self.files.root().join(note_path);
         let before = std::fs::read_to_string(&note)
             .map_err(|error| format!("could not read {}: {error}", note.display()))?;
+        if let Some(warning) = Document::parse(&before, "")
+            .warnings
+            .iter()
+            .find(|warning| warning.kind == WarningKind::Frontmatter)
+        {
+            return Err(format!(
+                "{note_path} has invalid frontmatter ({}), so nothing was written",
+                warning.message
+            ));
+        }
         self.check_current(note_path, &before, shown)?;
         write(&self.files, &note)?;
         let after = std::fs::read_to_string(&note)
@@ -1044,14 +1109,33 @@ impl BasesView {
         let checkbox = self
             .table
             .as_ref()
-            .and_then(|table| table.rows.get(row)?.cells.get(col))
-            .is_some_and(|cell| cell.kind == CellKind::Checkbox);
+            .and_then(|table| {
+                let cell = table.rows.get(row)?.cells.get(col)?;
+                let declared_checkbox = matches!(cell.value, Value::Null)
+                    && matches!(&table.columns.get(col)?.source, ColumnSource::Property(property) if self.types.property_type(property) == Some("checkbox"));
+                Some(cell.kind == CellKind::Checkbox || declared_checkbox)
+            })
+            .unwrap_or(false);
         if checkbox {
             window.focus(&self.focus, cx);
             self.toggle_checkbox(row, col, cx);
         } else {
             self.begin_edit(row, col, window, cx);
         }
+    }
+
+    /// The kind a value typed into an empty cell of `property` is written as.
+    /// A declared number or checkbox in `types.json` gives an empty cell its
+    /// kind, since a null value alone would read as text.
+    fn write_kind(&self, property: &str, cell: &painit_core::bases::Cell) -> CellKind {
+        if matches!(cell.value, Value::Null) {
+            match self.types.property_type(property) {
+                Some("number") => return CellKind::Number,
+                Some("checkbox") => return CellKind::Checkbox,
+                _ => {}
+            }
+        }
+        cell.kind
     }
 
     fn is_editing(&self, row: usize, col: usize) -> bool {
@@ -1073,6 +1157,9 @@ impl BasesView {
         let Some(data) = table.rows.get(row) else {
             return;
         };
+        if !row_editable(data) {
+            return;
+        }
         let Some(cell) = data.cells.get(col) else {
             return;
         };
@@ -1081,14 +1168,14 @@ impl BasesView {
             col,
             note_path: data.file.path.clone(),
             property: property.clone(),
-            kind: cell.kind,
+            kind: self.write_kind(property, cell),
             shown: cell.text.clone(),
             value: cell.value.clone(),
         };
         let text = cell.text.clone();
         self.editing = Some(target);
         self.editor.update(cx, |editor, cx| {
-            editor.set_content(text, cx);
+            load_editor_text(editor, &text, cx);
         });
         let focus = self.editor.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -1108,6 +1195,9 @@ impl BasesView {
         let Some(data) = table.rows.get(row) else {
             return;
         };
+        if !row_editable(data) {
+            return;
+        }
         let Some(cell) = data.cells.get(col) else {
             return;
         };
@@ -1338,6 +1428,7 @@ impl BasesView {
                         let shift = event.modifiers().shift;
                         this.click_cell(row_ix, col, shift);
                         if shift {
+                            this.editing = None;
                             window.focus(&this.focus, cx);
                             cx.notify();
                             return;
@@ -1350,6 +1441,7 @@ impl BasesView {
                                 this.begin_edit(row_ix, col, window, cx);
                             }
                         } else {
+                            this.editing = None;
                             window.focus(&this.focus, cx);
                             cx.notify();
                         }
@@ -1391,6 +1483,16 @@ impl BasesView {
         let kind = self.group_kind(target.as_deref(), &property);
         let value = target.unwrap_or_default();
         let note_path = drag.path.clone();
+        let editable = self
+            .table
+            .as_ref()
+            .and_then(|table| table.rows.iter().find(|row| row.file.path == note_path))
+            .is_some_and(row_editable);
+        if !editable {
+            self.notice = Some(format!("{note_path} is not a note, so nothing was written"));
+            cx.notify();
+            return;
+        }
         let shown = self.shown_values(&note_path, std::iter::once(property.as_str()));
         let result = self.write_and_record(&note_path, &shown, |files, note| {
             write_note_property(files, note, &property, kind, &value)

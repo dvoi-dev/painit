@@ -16,7 +16,7 @@ pub(super) fn write_note_property(
     let existing = note_properties(&source);
     let current = existing
         .as_ref()
-        .and_then(|properties| properties.get(property))
+        .and_then(|properties| existing_property(properties, property))
         .map(|entry| &entry.value);
     let value = edited_value(current, kind, property, text)?;
     let updated = set_top_value(&source, property, &value);
@@ -71,8 +71,10 @@ fn set_note_value(source: &str, property: &str, value: &PropertyValue) -> Result
 fn set_top_value(source: &str, property: &str, value: &PropertyValue) -> String {
     match note_properties(source) {
         Some(existing) => {
+            let key = existing_property(&existing, property)
+                .map_or_else(|| property.to_owned(), |entry| entry.key.clone());
             let changes = [Change::Set {
-                key: property.to_owned(),
+                key,
                 value: value.clone(),
             }];
             match plan(source, &existing, &changes) {
@@ -86,6 +88,49 @@ fn set_top_value(source: &str, property: &str, value: &PropertyValue) -> String 
             with_new_block(source, &format!("{entry}{newline}"))
         }
     }
+}
+
+/// The note's own entry for `property`: exact match first, then ASCII
+/// case-insensitive, as property lookup in the query engine works.
+fn existing_property<'a>(
+    properties: &'a painit_core::composer::properties::Properties,
+    property: &str,
+) -> Option<&'a painit_core::composer::properties::Property> {
+    properties.get(property).or_else(|| {
+        properties
+            .entries
+            .iter()
+            .find(|entry| entry.key.eq_ignore_ascii_case(property))
+    })
+}
+
+/// `segments` resolved to the keys the note already spells, per level, so a
+/// dotted write updates `Meta.Status` for `meta.status` instead of adding a
+/// second key beside it.
+fn resolve_segments(yaml: &str, segments: &[String]) -> Vec<String> {
+    let lines = split_lines(yaml);
+    let entries = yaml_entries(yaml, &lines);
+    let mut resolved: Vec<String> = Vec::with_capacity(segments.len());
+    for (depth, segment) in segments.iter().enumerate() {
+        let found = entries.iter().find_map(|entry| {
+            if entry.path.len() <= depth {
+                return None;
+            }
+            let prefix_matches = entry
+                .path
+                .iter()
+                .zip(&resolved)
+                .all(|(existing, wanted)| existing.eq_ignore_ascii_case(wanted));
+            if !prefix_matches {
+                return None;
+            }
+            entry.path[depth]
+                .eq_ignore_ascii_case(segment)
+                .then(|| entry.path[depth].clone())
+        });
+        resolved.push(found.unwrap_or_else(|| segment.clone()));
+    }
+    resolved
 }
 
 fn set_nested_value(source: &str, property: &str, value: &PropertyValue) -> Result<String, String> {
@@ -114,7 +159,8 @@ fn set_nested_segments(
     let updated = match note_properties(source) {
         Some(existing) => {
             let yaml = &source[existing.yaml.clone()];
-            let yaml = replace_nested_block(yaml, segments, &scalar)?;
+            let resolved = resolve_segments(yaml, segments);
+            let yaml = replace_nested_block(yaml, &resolved, &scalar)?;
             let mut out = String::with_capacity(source.len() + yaml.len());
             out.push_str(&source[..existing.yaml.start]);
             out.push_str(&yaml);
@@ -126,7 +172,14 @@ fn set_nested_segments(
             with_new_block(source, &block)
         }
     };
-    verify_nested_edit(source, &updated, segments, &scalar)?;
+    let resolved = resolve_segments(
+        note_properties(source)
+            .as_ref()
+            .and_then(|properties| source.get(properties.yaml.clone()))
+            .unwrap_or(""),
+        segments,
+    );
+    verify_nested_edit(source, &updated, &resolved, &scalar)?;
     Ok(updated)
 }
 
@@ -622,7 +675,8 @@ fn write_nested_property(
     let value = match note_properties(&source) {
         Some(existing) => {
             let yaml = &source[existing.yaml.clone()];
-            let current = nested_value(yaml, &segments);
+            let resolved = resolve_segments(yaml, &segments);
+            let current = nested_value(yaml, &resolved);
             edited_value(current.as_ref(), kind, property, text)?
         }
         None => edited_value(None, kind, property, text)?,
@@ -865,6 +919,33 @@ mod tests {
         assert_eq!(
             nested_value(yaml, &["meta".to_owned(), "l".to_owned()]),
             Some(PropertyValue::List(items))
+        );
+    }
+
+    #[test]
+    fn top_level_write_uses_the_existing_key_casing() {
+        let source = "---\nStatus: todo\nother: 1\n---\nbody\n";
+        let updated = set_top_value(
+            source,
+            "status",
+            &PropertyValue::Text("done".to_owned()),
+        );
+        assert_eq!(updated, "---\nStatus: done\nother: 1\n---\nbody\n");
+    }
+
+    #[test]
+    fn nested_write_uses_the_existing_key_casing() {
+        assert_edit(
+            "Meta:\n  Status: todo\n",
+            "meta.status",
+            "done",
+            "Meta:\n  Status: done\n",
+        );
+        assert_edit(
+            "Meta:\n  Status: todo\n",
+            "META.STATUS",
+            "done",
+            "Meta:\n  Status: done\n",
         );
     }
 

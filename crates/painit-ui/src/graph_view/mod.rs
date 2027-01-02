@@ -571,17 +571,49 @@ impl GraphView {
         }
         self.simulation = SimulationState::Running;
         let layout = Arc::clone(&self.layout);
+        // The task steps its own copy; the shared layout is only touched to
+        // read pins/forces and to publish the new positions.
+        let working = Arc::new(Mutex::new(lock_layout(&layout).clone()));
         cx.spawn(async move |this, cx| {
             loop {
                 let shared = Arc::clone(&layout);
+                let working = Arc::clone(&working);
                 let settled = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut layout = lock_layout(&shared);
-                        for _ in 0..2 {
-                            layout.step();
+                        let mut working = lock_layout(&working);
+                        {
+                            let current = lock_layout(&shared);
+                            working.forces = current.forces;
+                            working.alpha = current.alpha;
+                            for (working_body, current_body) in
+                                working.bodies.iter_mut().zip(&current.bodies)
+                            {
+                                working_body.pinned = current_body.pinned;
+                                if current_body.pinned {
+                                    working_body.x = current_body.x;
+                                    working_body.y = current_body.y;
+                                }
+                            }
                         }
-                        layout.is_settled()
+                        for _ in 0..2 {
+                            working.step();
+                        }
+                        let settled = working.is_settled();
+                        {
+                            let mut current = lock_layout(&shared);
+                            for (current_body, working_body) in
+                                current.bodies.iter_mut().zip(&working.bodies)
+                            {
+                                current_body.x = working_body.x;
+                                current_body.y = working_body.y;
+                                current_body.vx = working_body.vx;
+                                current_body.vy = working_body.vy;
+                            }
+                            current.alpha = working.alpha;
+                            current.iterations = working.iterations;
+                        }
+                        settled
                     })
                     .await;
                 let alive = this
@@ -1325,7 +1357,14 @@ impl gpui::Render for GraphView {
                                 {
                                     continue;
                                 }
-                                if !bounds.contains(from_position) && !bounds.contains(to_position)
+                                let min_x = from_position.x.min(to_position.x);
+                                let max_x = from_position.x.max(to_position.x);
+                                let min_y = from_position.y.min(to_position.y);
+                                let max_y = from_position.y.max(to_position.y);
+                                if max_x < bounds.left()
+                                    || min_x > bounds.right()
+                                    || max_y < bounds.top()
+                                    || min_y > bounds.bottom()
                                 {
                                     continue;
                                 }
@@ -1506,6 +1545,15 @@ impl gpui::Render for GraphView {
                                     continue;
                                 };
                                 let radius = px(*radius * node_scale);
+                                let label_margin_x = px(160.0);
+                                let label_margin_y = px(32.0);
+                                if position.x + label_margin_x < bounds.left()
+                                    || position.x - label_margin_x > bounds.right()
+                                    || position.y + label_margin_y < bounds.top()
+                                    || position.y - label_margin_y > bounds.bottom()
+                                {
+                                    continue;
+                                }
                                 let dim = hovered.is_some() && !highlight.contains(&index);
                                 let show_label = Some(index) == hovered
                                     || Some(index) == current

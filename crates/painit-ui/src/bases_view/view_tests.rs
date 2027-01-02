@@ -436,3 +436,137 @@ fn a_refresh_reads_changed_notes(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cells(&view, cx), [["a", "done"]]);
 }
+
+#[gpui::test]
+fn probe_undo_does_not_bring_back_other_cell(cx: &mut TestAppContext) {
+    let directory = vault(&[
+        ("a.md", "---\nstatus: first\n---\n"),
+        ("b.md", "---\nstatus: second\n---\n"),
+        ("t.base", PLAIN),
+    ]);
+    let (view, visual) = open_in_window(cx, directory.path());
+    click_on(visual, "bases-0-1");
+    visual.simulate_keystrokes("escape");
+    draw(visual);
+    click_on(visual, "bases-1-1");
+    visual.simulate_keystrokes("ctrl-z");
+    draw(visual);
+    view.read_with(visual, |view, cx| {
+        assert_eq!(view.editor.read(cx).content(), "second");
+    });
+    visual.simulate_keystrokes("enter");
+    draw(visual);
+    assert_eq!(read(directory.path(), "b.md"), "---\nstatus: second\n---\n");
+    assert_eq!(read(directory.path(), "a.md"), "---\nstatus: first\n---\n");
+}
+
+#[gpui::test]
+fn probe_title_column_shows_title(cx: &mut TestAppContext) {
+    let base = "filters: 'file.ext == \"md\" && title == \"Quarterly\"'\nviews:\n  - type: table\n    name: T\n    order: [file.name, title]\n";
+    let directory = vault(&[
+        ("a.md", "---\ntitle: Quarterly\n---\n"),
+        ("b.md", "---\ntitle: Other\n---\n"),
+        ("t.base", base),
+    ]);
+    let view = open(cx, directory.path());
+    assert_eq!(cells(&view, cx), [["a", "Quarterly"]]);
+    view.update(cx, |view, cx| {
+        view.click_cell(0, 1, false);
+        view.paste_text("Annual", cx);
+    });
+    assert_eq!(
+        read(directory.path(), "a.md"),
+        "---\ntitle: Annual\n---\n",
+        "the title is replaced, not added beside a second title key"
+    );
+    assert_eq!(
+        read(directory.path(), "b.md"),
+        "---\ntitle: Other\n---\n",
+        "the other note keeps its title"
+    );
+}
+
+#[gpui::test]
+fn probe_base_row_is_not_written(cx: &mut TestAppContext) {
+    let base = "views:\n  - type: table\n    name: T\n    order: [file.name, status]\n";
+    let directory = vault(&[("t.base", base)]);
+    let (view, visual) = open_in_window(cx, directory.path());
+    assert_eq!(cells(&view, visual), [["t.base", ""]]);
+
+    // Typing after a click leaves the editor closed, so nothing is submitted.
+    click_on(visual, "bases-0-1");
+    visual.simulate_keystrokes("x enter");
+    draw(visual);
+    view.read_with(visual, |view, _| {
+        assert!(view.editing.is_none(), "the base row opens no editor");
+    });
+
+    // A paste and a Delete over the base row plan no write either.
+    view.update(visual, |view, cx| {
+        view.click_cell(0, 1, false);
+        view.paste_text("x", cx);
+        view.click_cell(0, 1, false);
+        view.delete_selection(cx);
+    });
+    assert_eq!(read(directory.path(), "t.base"), base);
+}
+
+#[gpui::test]
+fn probe_unparseable_frontmatter_refuses_write(cx: &mut TestAppContext) {
+    let broken = "---\nstatus: done\nbad: [\n---\n";
+    let directory = vault(&[("a.md", broken), ("t.base", PLAIN)]);
+    let view = open(cx, directory.path());
+    view.update(cx, |view, cx| {
+        view.click_cell(0, 1, false);
+        view.paste_text("new", cx);
+        assert!(
+            view.notice
+                .as_ref()
+                .is_some_and(|notice| notice.contains("frontmatter")),
+            "expected a frontmatter notice, got {:?}",
+            view.notice
+        );
+        view.click_cell(0, 1, false);
+        view.delete_selection(cx);
+        assert!(view.notice.is_some());
+    });
+    assert_eq!(read(directory.path(), "a.md"), broken);
+}
+
+#[gpui::test]
+fn probe_declared_number_and_checkbox_are_not_quoted(cx: &mut TestAppContext) {
+    let base = "views:\n  - type: table\n    name: T\n    order: [file.name, price, draft]\n";
+    let directory = vault(&[
+        ("a.md", "---\nstatus: todo\n---\n"),
+        (
+            ".painit/types.json",
+            r#"{"types":{"price":"number","draft":"checkbox"}}"#,
+        ),
+        ("t.base", base),
+    ]);
+    let view = open(cx, directory.path());
+    view.update(cx, |view, cx| {
+        view.click_cell(0, 1, false);
+        view.paste_text("5", cx);
+        view.click_cell(0, 2, false);
+        view.paste_text("true", cx);
+    });
+    let text = read(directory.path(), "a.md");
+    assert!(text.contains("price: 5\n"), "{text:?}");
+    assert!(text.contains("draft: true\n"), "{text:?}");
+}
+
+#[gpui::test]
+fn probe_property_case(cx: &mut TestAppContext) {
+    let directory = vault(&[
+        ("a.md", "---\nStatus: todo\n---\n"),
+        ("t.base", PLAIN),
+    ]);
+    let view = open(cx, directory.path());
+    assert_eq!(cells(&view, cx), [["a", "todo"]]);
+    view.update(cx, |view, cx| {
+        view.click_cell(0, 1, false);
+        view.paste_text("done", cx);
+    });
+    assert_eq!(read(directory.path(), "a.md"), "---\nStatus: done\n---\n");
+}

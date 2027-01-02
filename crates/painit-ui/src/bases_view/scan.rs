@@ -307,6 +307,13 @@ pub(super) fn yaml_properties(document: &Document, types: &TypesConfig) -> Index
         );
         map.insert(key.clone(), convert(value, dates));
     }
+    // `parse_yaml` lifts `title`, `tags` and `aliases` out of the metadata, so
+    // they go back in here: a `title` column has to read the note's title, and
+    // an empty cell would let an edit replace the real one.
+    if let Some(title) = &document.frontmatter.title {
+        map.entry("title".to_owned())
+            .or_insert_with(|| Value::Str(title.clone()));
+    }
     if !document.frontmatter.tags.is_empty() {
         map.entry("tags".to_owned()).or_insert_with(|| {
             Value::List(
@@ -343,10 +350,16 @@ fn convert(value: &MetadataValue, dates: bool) -> Value {
         MetadataValue::Bool(value) => Value::Bool(*value),
         MetadataValue::Integer(value) => Value::Number(*value as f64),
         MetadataValue::Float(value) => Value::Number(*value),
-        MetadataValue::String(value) => dates
-            .then(|| iso_date(value))
-            .flatten()
-            .map_or_else(|| Value::Str(value.clone()), Value::Date),
+        MetadataValue::String(value) => {
+            if let Some(link) = frontmatter_link(value) {
+                Value::Link(link)
+            } else {
+                dates
+                    .then(|| iso_date(value))
+                    .flatten()
+                    .map_or_else(|| Value::Str(value.clone()), Value::Date)
+            }
+        }
         MetadataValue::Sequence(items) => {
             Value::List(items.iter().map(|item| convert(item, dates)).collect())
         }
@@ -362,6 +375,19 @@ fn convert(value: &MetadataValue, dates: bool) -> Value {
 #[cfg(test)]
 pub(super) fn bases_value(value: &MetadataValue) -> Value {
     convert(value, true)
+}
+
+/// A frontmatter string that is exactly one `[[target|alias]]` wikilink.
+fn frontmatter_link(value: &str) -> Option<LinkValue> {
+    let inner = value.trim().strip_prefix("[[")?.strip_suffix("]]")?;
+    if inner.contains(['[', ']']) {
+        return None;
+    }
+    let parts = painit_core::markdown::parse_wikilink_body(inner);
+    (!parts.target.is_empty()).then_some(LinkValue {
+        path: parts.target,
+        display: parts.alias,
+    })
 }
 
 /// `value` as a Date when it is exactly `YYYY-MM-DD`, optionally with a time.
@@ -457,6 +483,39 @@ mod tests {
         let mut expected: Vec<String> = expected_files.into_iter().map(str::to_owned).collect();
         expected.sort();
         assert_eq!(paths, expected);
+    }
+
+    #[test]
+    fn a_frontmatter_wikilink_is_a_link_property_and_file_link() {
+        use painit_core::bases::Value;
+
+        let directory = tempfile::tempdir().expect("vault");
+        let root = directory.path();
+        std::fs::write(root.join("Project.md"), "# Project\n").expect("project");
+        std::fs::write(
+            root.join("task.md"),
+            "---\nproject: \"[[Project|Proj]]\"\nother: \"[[Project]] and more\"\n---\n# Task\n",
+        )
+        .expect("task");
+
+        let files = collect_files(root, &TypesConfig::default());
+        let task = files
+            .iter()
+            .find(|file| file.name == "task")
+            .expect("task file");
+        assert!(
+            task.links
+                .iter()
+                .any(|link| link.path == "Project" && link.display.as_deref() == Some("Proj"))
+        );
+        assert!(matches!(
+            task.properties.get("project"),
+            Some(Value::Link(link)) if link.path == "Project" && link.display.as_deref() == Some("Proj")
+        ));
+        assert!(matches!(
+            task.properties.get("other"),
+            Some(Value::Str(text)) if text == "[[Project]] and more"
+        ));
     }
 }
 

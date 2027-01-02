@@ -44,6 +44,14 @@ pub(super) fn column_editable(table: &Table, column: usize) -> bool {
     )
 }
 
+/// Whether a row's file is a note whose frontmatter the view may write.
+///
+/// The base file itself can be listed as a row, and it has no frontmatter: a
+/// write to it would put a YAML block into the `.base` file.
+pub(super) fn row_editable(row: &Row) -> bool {
+    crate::vault_files::has_markdown_extension(&row.file.fullname)
+}
+
 /// The remaining columns' rendered values with their column indices.
 pub(super) fn row_body_cells(row: &Row) -> Vec<(usize, String)> {
     row.cells
@@ -200,6 +208,9 @@ pub(super) fn plan_row_writes(table: &Table, writes: &[CellWrite]) -> Vec<RowWri
         .into_iter()
         .filter_map(|(row_ix, columns)| {
             let row = table.rows.get(row_ix)?;
+            if !row_editable(row) {
+                return None;
+            }
             let values: Vec<(String, SelectionValue)> = columns
                 .into_iter()
                 .filter_map(|(col, value)| {
