@@ -308,6 +308,20 @@ fn comments_are_hidden_but_code_is_literal() {
 }
 
 #[test]
+fn a_code_fence_inside_a_comment_stays_hidden() {
+    let parsed = parse_markdown("%%\n```\nsecret\n```\n%%\n");
+    assert!(
+        !parsed
+            .blocks()
+            .iter()
+            .any(|block| matches!(block, MarkdownBlock::CodeBlock { .. })),
+        "{:?}",
+        parsed.blocks()
+    );
+    assert!(!format!("{:?}", parsed.blocks()).contains("secret"));
+}
+
+#[test]
 fn comments_span_lines_and_leave_code_spans_alone() {
     assert_eq!(
         parse_markdown("before %% hidden\nstill hidden %% after\n").blocks(),

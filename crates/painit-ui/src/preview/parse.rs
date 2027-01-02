@@ -534,10 +534,12 @@ fn mask_comments<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<String> {
             }
             continue;
         }
-        if let Some((marker, length, _)) = fence_start(trimmed) {
-            fence = Some((marker, length));
-            out.push(line.to_owned());
-            continue;
+        if !in_comment {
+            if let Some((marker, length, _)) = fence_start(trimmed) {
+                fence = Some((marker, length));
+                out.push(line.to_owned());
+                continue;
+            }
         }
         // Most lines hold neither a comment nor code, so they pass through
         // without a scan or a second allocation.

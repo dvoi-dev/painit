@@ -64,8 +64,10 @@ impl EmbedResolver for PreviewEmbedResolver<'_> {
     }
 
     fn render_pdf_embed(&self, target: &str, theme: &Theme) -> Option<AnyElement> {
-        Some(crate::rich::pdf_view::embed_in_vault(
-            self.root.to_path_buf(),
+        let name = target.split('#').next().unwrap_or(target).trim();
+        let resolved = self.resolve(name)?;
+        Some(crate::rich::pdf_view::embed_element(
+            self.root.join(resolved),
             target,
             *theme,
         ))
