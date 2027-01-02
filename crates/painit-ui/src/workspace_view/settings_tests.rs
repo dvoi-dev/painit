@@ -813,7 +813,11 @@ fn keychain_tab_adds_edits_renames_and_removes_secrets(cx: &mut TestAppContext) 
     view.update(cx, |view, cx| {
         view.open_secret_dialog(Some("API key".to_owned()), cx);
         assert_eq!(view.dialog_input.read(cx).content(), "API key");
-        assert_eq!(view.dialog_second_input.read(cx).content(), "sk-test");
+        assert_eq!(
+            view.dialog_second_input.read(cx).content(),
+            "",
+            "the stored value must not be loaded into the dialog"
+        );
         view.dialog_second_input
             .clone()
             .update(cx, |input, cx| input.load_content("sk-new", cx));
@@ -843,6 +847,41 @@ fn keychain_tab_adds_edits_renames_and_removes_secrets(cx: &mut TestAppContext) 
         assert!(view.session.keychain().is_empty());
     });
     assert!(memory.keychain().is_empty());
+}
+
+#[gpui::test]
+fn the_edit_secret_dialog_shows_no_stored_value_and_keeps_it_when_empty(cx: &mut TestAppContext) {
+    let (view, memory) = super::save_tests::setup_memory(cx, &[("a.md", "a\n")]);
+    view.update(cx, |view, cx| {
+        view.open_secret_dialog(None, cx);
+        view.dialog_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("API key", cx));
+        view.dialog_second_input
+            .clone()
+            .update(cx, |input, cx| input.load_content("sk-test", cx));
+        view.submit_dialog("API key".to_owned(), cx);
+    });
+    view.update(cx, |view, cx| {
+        view.open_secret_dialog(Some("API key".to_owned()), cx);
+        assert_eq!(view.dialog_input.read(cx).content(), "API key");
+        assert_eq!(
+            view.dialog_second_input.read(cx).content(),
+            "",
+            "the stored secret must not appear in the dialog"
+        );
+        view.submit_dialog("API key".to_owned(), cx);
+        assert_eq!(
+            view.dialog_second_input.read(cx).content(),
+            "",
+            "the dialog inputs are cleared once it closes"
+        );
+    });
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.status, "Saved secret API key");
+        assert_eq!(view.session.keychain().get("API key"), Some("sk-test"));
+    });
+    assert_eq!(memory.keychain().get("API key"), Some("sk-test"));
 }
 
 #[gpui::test]

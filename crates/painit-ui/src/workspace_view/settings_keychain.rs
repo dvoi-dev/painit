@@ -142,25 +142,27 @@ impl WorkspaceView {
     }
 
     /// Opens the secret dialog. `existing` names the secret being edited, or
-    /// `None` to add a new one.
+    /// `None` to add a new one. The stored value is never loaded into the
+    /// dialog, so editing a secret does not show it in plain text, and an
+    /// empty value field keeps the stored value.
     pub(super) fn open_secret_dialog(&mut self, existing: Option<String>, cx: &mut Context<Self>) {
-        let keychain = self.session.keychain();
-        let (name, value) = existing.as_deref().map_or_else(
-            || (String::new(), String::new()),
-            |name| {
-                (
-                    name.to_owned(),
-                    keychain.get(name).unwrap_or_default().to_owned(),
-                )
-            },
-        );
+        let name = existing.clone().unwrap_or_default();
         self.dialog_input
             .update(cx, |input, cx| input.load_content(name, cx));
         self.dialog_second_input
-            .update(cx, |input, cx| input.load_content(value, cx));
+            .update(cx, |input, cx| input.load_content(String::new(), cx));
         self.overlay = Overlay::Dialog(DialogMode::Secret(existing));
         self.pending_focus = Some(FocusTarget::Dialog);
         cx.notify();
+    }
+
+    /// Clears the secret dialog's name and value fields, so a typed secret does
+    /// not stay in the input entities after the dialog closes.
+    pub(super) fn clear_secret_dialog_inputs(&mut self, cx: &mut Context<Self>) {
+        self.dialog_input
+            .update(cx, |input, cx| input.load_content(String::new(), cx));
+        self.dialog_second_input
+            .update(cx, |input, cx| input.load_content(String::new(), cx));
     }
 
     /// Saves the secret entered in the dialog, renaming the previous entry when
@@ -181,7 +183,16 @@ impl WorkspaceView {
                 return;
             }
         };
-        if let Err(error) = painit_core::keychain::validate_value(value) {
+        // An empty value field keeps the stored value, so the edit dialog
+        // never has to show the secret it is replacing.
+        let value = if value.is_empty() {
+            existing
+                .and_then(|name| keychain.get(name))
+                .map_or_else(String::new, str::to_owned)
+        } else {
+            value.to_owned()
+        };
+        if let Err(error) = painit_core::keychain::validate_value(&value) {
             self.status = error.to_string();
             cx.notify();
             return;
@@ -196,7 +207,7 @@ impl WorkspaceView {
             }
             keychain.remove(existing);
         }
-        if let Err(error) = keychain.set(&trimmed, value) {
+        if let Err(error) = keychain.set(&trimmed, &value) {
             self.status = error.to_string();
             cx.notify();
             return;
@@ -204,6 +215,7 @@ impl WorkspaceView {
         match self.session.update_keychain(keychain) {
             Ok(()) => {
                 self.status = format!("Saved secret {trimmed}");
+                self.clear_secret_dialog_inputs(cx);
                 self.overlay = Overlay::Settings;
                 self.pending_focus = Some(FocusTarget::Settings);
             }
@@ -262,7 +274,13 @@ impl WorkspaceView {
                     div()
                         .text_size(px(FONT_UI_SMALL))
                         .text_color(theme.muted)
-                        .child("Plugins read the value by the name you enter; it is never stored in the vault."),
+                        .child(if existing.is_some() {
+                            "Plugins read the value by the name you enter; it is never stored in \
+                             the vault. Leave the value empty to keep the stored one."
+                        } else {
+                            "Plugins read the value by the name you enter; it is never stored in \
+                             the vault."
+                        }),
                 ),
         )
         .child(

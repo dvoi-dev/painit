@@ -535,6 +535,9 @@ impl WorkspaceView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if matches!(self.overlay, Overlay::Dialog(DialogMode::Secret(_))) {
+            self.clear_secret_dialog_inputs(cx);
+        }
         self.overlay = Overlay::None;
         self.pending_focus = Some(self.note_focus_target());
         cx.notify();

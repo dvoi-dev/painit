@@ -418,6 +418,9 @@ impl WorkspaceView {
                 let _ = self.block_for_conflict(cx);
                 return;
             }
+            if matches!(self.overlay, Overlay::Dialog(DialogMode::Secret(_))) {
+                self.clear_secret_dialog_inputs(cx);
+            }
             self.overlay = Overlay::None;
             self.pending_focus = Some(self.note_focus_target());
             cx.notify();
