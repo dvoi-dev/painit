@@ -38,6 +38,29 @@ fn platform_error(error: &painit_platform::PlatformError) -> BackendError {
     }
 }
 
+/// Presents the UI's settings value as the platform's configuration.
+fn test_vault_config(settings: &VaultSettings) -> painit_platform::VaultConfig {
+    painit_platform::VaultConfig {
+        app: settings.app.clone(),
+        appearance: settings.appearance.clone(),
+        hotkeys: settings.hotkeys.clone(),
+        core_plugins: settings.core_plugins.clone(),
+        bookmarks: settings.bookmarks.clone(),
+        daily_notes: settings.daily_notes.clone(),
+        zk_prefixer: settings.zk_prefixer.clone(),
+        file_recovery: settings.file_recovery.clone(),
+        workspaces: settings.workspaces.clone(),
+        templates: settings.templates.clone(),
+        backlink: settings.backlink.clone(),
+        workspace: settings.workspace.clone(),
+        command_palette: settings.command_palette.clone(),
+        switcher: settings.switcher.clone(),
+        types: settings.types.clone(),
+        callouts: settings.callouts.clone(),
+        diagnostics: Vec::new(),
+    }
+}
+
 #[derive(Debug)]
 struct TestBackend;
 
@@ -191,28 +214,16 @@ impl UiBackend for TestBackend {
     fn save_vault_settings(
         &self,
         root: &Path,
+        previous: &VaultSettings,
         settings: &VaultSettings,
-    ) -> Result<(), BackendError> {
-        let config = painit_platform::VaultConfig {
-            app: settings.app.clone(),
-            appearance: settings.appearance.clone(),
-            hotkeys: settings.hotkeys.clone(),
-            core_plugins: settings.core_plugins.clone(),
-            bookmarks: settings.bookmarks.clone(),
-            daily_notes: settings.daily_notes.clone(),
-            zk_prefixer: settings.zk_prefixer.clone(),
-            file_recovery: settings.file_recovery.clone(),
-            workspaces: settings.workspaces.clone(),
-            templates: settings.templates.clone(),
-            backlink: settings.backlink.clone(),
-            workspace: settings.workspace.clone(),
-            command_palette: settings.command_palette.clone(),
-            switcher: settings.switcher.clone(),
-            types: settings.types.clone(),
-            callouts: settings.callouts.clone(),
-            diagnostics: Vec::new(),
-        };
-        painit_platform::write_vault_config(root, &config).map_err(|error| platform_error(&error))
+    ) -> Result<VaultSettings, BackendError> {
+        painit_platform::write_changed_vault_config(
+            root,
+            &test_vault_config(previous),
+            &test_vault_config(settings),
+        )
+        .map_err(|error| platform_error(&error))?;
+        Ok(self.load_vault_settings(root))
     }
 
     fn list_vault_themes(&self, root: &Path) -> Result<Vec<VaultTheme>, BackendError> {

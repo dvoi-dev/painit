@@ -54,6 +54,54 @@ use plugins::PluginRuntime;
 pub(crate) use plugins::global_plugin_root;
 pub(crate) use plugins::install_plugin_source;
 
+/// Presents the platform's configuration as the UI's settings value.
+fn vault_settings_from_config(config: painit_platform::VaultConfig) -> VaultSettings {
+    VaultSettings {
+        app: config.app,
+        appearance: config.appearance,
+        hotkeys: config.hotkeys,
+        core_plugins: config.core_plugins,
+        bookmarks: config.bookmarks,
+        daily_notes: config.daily_notes,
+        zk_prefixer: config.zk_prefixer,
+        file_recovery: config.file_recovery,
+        workspaces: config.workspaces,
+        templates: config.templates,
+        backlink: config.backlink,
+        workspace: config.workspace,
+        command_palette: config.command_palette,
+        switcher: config.switcher,
+        types: config.types,
+        callouts: config.callouts,
+        diagnostics: config.diagnostics,
+    }
+}
+
+/// Presents the UI's settings value as the platform's configuration.
+///
+/// Diagnostics describe a read, so they are not part of the configuration.
+fn vault_config_from_settings(settings: &VaultSettings) -> painit_platform::VaultConfig {
+    painit_platform::VaultConfig {
+        app: settings.app.clone(),
+        appearance: settings.appearance.clone(),
+        hotkeys: settings.hotkeys.clone(),
+        core_plugins: settings.core_plugins.clone(),
+        bookmarks: settings.bookmarks.clone(),
+        daily_notes: settings.daily_notes.clone(),
+        zk_prefixer: settings.zk_prefixer.clone(),
+        file_recovery: settings.file_recovery.clone(),
+        workspaces: settings.workspaces.clone(),
+        templates: settings.templates.clone(),
+        backlink: settings.backlink.clone(),
+        workspace: settings.workspace.clone(),
+        command_palette: settings.command_palette.clone(),
+        switcher: settings.switcher.clone(),
+        types: settings.types.clone(),
+        callouts: settings.callouts.clone(),
+        diagnostics: Vec::new(),
+    }
+}
+
 /// What the file next to a recording says about where it belongs.
 fn owner_text(owner: &RecordingOwner) -> String {
     serde_json::json!({
@@ -413,25 +461,7 @@ impl UiBackend for DesktopBackend {
 
     fn load_vault_settings(&self, root: &Path) -> VaultSettings {
         match painit_platform::load_vault_config(root) {
-            Ok(config) => VaultSettings {
-                app: config.app,
-                appearance: config.appearance,
-                hotkeys: config.hotkeys,
-                core_plugins: config.core_plugins,
-                bookmarks: config.bookmarks,
-                daily_notes: config.daily_notes,
-                zk_prefixer: config.zk_prefixer,
-                file_recovery: config.file_recovery,
-                workspaces: config.workspaces,
-                templates: config.templates,
-                backlink: config.backlink,
-                workspace: config.workspace,
-                command_palette: config.command_palette,
-                switcher: config.switcher,
-                types: config.types,
-                callouts: config.callouts,
-                diagnostics: config.diagnostics,
-            },
+            Ok(config) => vault_settings_from_config(config),
             Err(error) => VaultSettings {
                 diagnostics: vec![error.to_string()],
                 ..VaultSettings::default()
@@ -461,41 +491,26 @@ impl UiBackend for DesktopBackend {
     fn save_vault_settings(
         &self,
         root: &Path,
+        previous: &VaultSettings,
         settings: &VaultSettings,
-    ) -> Result<(), BackendError> {
-        let config = painit_platform::VaultConfig {
-            app: settings.app.clone(),
-            appearance: settings.appearance.clone(),
-            hotkeys: settings.hotkeys.clone(),
-            core_plugins: settings.core_plugins.clone(),
-            bookmarks: settings.bookmarks.clone(),
-            daily_notes: settings.daily_notes.clone(),
-            zk_prefixer: settings.zk_prefixer.clone(),
-            file_recovery: settings.file_recovery.clone(),
-            workspaces: settings.workspaces.clone(),
-            templates: settings.templates.clone(),
-            backlink: settings.backlink.clone(),
-            workspace: settings.workspace.clone(),
-            command_palette: settings.command_palette.clone(),
-            switcher: settings.switcher.clone(),
-            types: settings.types.clone(),
-            callouts: settings.callouts.clone(),
-            diagnostics: Vec::new(),
-        };
-        painit_platform::write_vault_config(root, &config).map_err(platform_error)
+    ) -> Result<VaultSettings, BackendError> {
+        // Only the documents this change touched are written, and each of them
+        // keeps what the file has for everything else, so settings another tool
+        // saved since the vault was opened stay.
+        painit_platform::write_changed_vault_config(
+            root,
+            &vault_config_from_settings(previous),
+            &vault_config_from_settings(settings),
+        )
+        .map_err(platform_error)?;
+        // Reload so the caller's copy carries whatever the files have now,
+        // including edits another tool made while the vault was open.
+        Ok(self.load_vault_settings(root))
     }
 
-    fn load_keychain(&self, root: &Path) -> Keychain {
-        let Ok(config_dir) = self.encryption_config_dir() else {
-            return Keychain::default();
-        };
-        match painit_platform::load_keychain(&config_dir, root) {
-            Ok(keychain) => keychain,
-            Err(error) => {
-                tracing::warn!(%error, vault = %root.display(), "could not load the keychain");
-                Keychain::default()
-            }
-        }
+    fn load_keychain(&self, root: &Path) -> Result<Keychain, BackendError> {
+        let config_dir = self.encryption_config_dir()?;
+        painit_platform::load_keychain(&config_dir, root).map_err(platform_error)
     }
 
     fn save_keychain(&self, root: &Path, keychain: &Keychain) -> Result<(), BackendError> {
@@ -1043,13 +1058,7 @@ impl UiBackend for DesktopBackend {
             let mut handles: Vec<_> = runtime
                 .wasm
                 .iter()
-                .filter(|(_, handle)| {
-                    handle.lock().is_ok_and(|plugin| {
-                        plugin
-                            .manifest()
-                            .requests(painit_core::Capability::MarkdownTransform)
-                    })
-                })
+                .filter(|(id, _)| runtime.wasm_transforms.contains(*id))
                 .map(|(id, handle)| (id.clone(), Arc::clone(handle)))
                 .collect();
             handles.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));
@@ -1096,13 +1105,7 @@ impl UiBackend for DesktopBackend {
             let mut handles: Vec<_> = runtime
                 .wasm
                 .iter()
-                .filter(|(_, handle)| {
-                    handle.lock().is_ok_and(|plugin| {
-                        plugin
-                            .manifest()
-                            .requests(painit_core::Capability::MarkdownTransform)
-                    })
-                })
+                .filter(|(id, _)| runtime.wasm_transforms.contains(*id))
                 .map(|(id, handle)| (id.clone(), Arc::clone(handle)))
                 .collect();
             handles.sort_by(|left, right| left.0.as_str().cmp(right.0.as_str()));

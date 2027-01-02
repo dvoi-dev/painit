@@ -14,6 +14,9 @@ pub(super) struct PluginRuntime {
     /// Entry-file digest of each loaded declarative extension.
     pub(super) declarative_digests: BTreeMap<PluginId, ContentDigest>,
     pub(super) wasm: BTreeMap<PluginId, Arc<Mutex<WasmPlugin>>>,
+    /// Loaded Wasm plugins whose manifest requests Markdown transforms, so
+    /// filtering them does not take each plugin's lock.
+    pub(super) wasm_transforms: BTreeSet<PluginId>,
     /// Manifest and entry-file digest of each loaded Wasm package.
     pub(super) wasm_digests: BTreeMap<PluginId, ContentDigest>,
     /// The vault each loaded Wasm plugin was given, so switching vaults
@@ -48,6 +51,7 @@ fn remove_loaded_plugin(runtime: &mut PluginRuntime, id: &PluginId) {
 /// Removes one plugin's loaded Wasm state from the runtime.
 fn remove_loaded_wasm(runtime: &mut PluginRuntime, id: &PluginId) {
     runtime.wasm.remove(id);
+    runtime.wasm_transforms.remove(id);
     runtime.wasm_roots.remove(id);
     runtime.wasm_digests.remove(id);
 }
@@ -1005,6 +1009,9 @@ impl DesktopBackend {
             .wasm_digests
             .retain(|id, _| descriptors.contains_key(id));
         runtime
+            .wasm_transforms
+            .retain(|id| descriptors.contains_key(id));
+        runtime
             .declarative
             .retain(|id, _| descriptors.contains_key(id));
         runtime
@@ -1032,6 +1039,12 @@ impl DesktopBackend {
             runtime.diagnostics.remove(&id);
         }
         for (id, plugin, digest) in restored_wasm {
+            if plugin
+                .manifest()
+                .requests(painit_core::Capability::MarkdownTransform)
+            {
+                runtime.wasm_transforms.insert(id.clone());
+            }
             runtime
                 .wasm_roots
                 .insert(id.clone(), vault_root.map(Path::to_path_buf));
@@ -1238,11 +1251,17 @@ impl DesktopBackend {
                         let plugin = self
                             .start_wasm(&package, &permission, vault_root)
                             .map_err(|error| plugin_error(error.to_string()))?;
+                        let transforms = plugin
+                            .manifest()
+                            .requests(painit_core::Capability::MarkdownTransform);
                         if let Some(data_dir) = self.data_dir.as_deref() {
                             painit_platform::save_plugin_permission(data_dir, permission)
                                 .map_err(platform_error)?;
                         }
                         let mut runtime = self.runtime();
+                        if transforms {
+                            runtime.wasm_transforms.insert(id.clone());
+                        }
                         runtime
                             .wasm_roots
                             .insert(id.clone(), vault_root.map(Path::to_path_buf));

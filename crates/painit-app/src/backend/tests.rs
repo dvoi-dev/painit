@@ -56,6 +56,50 @@ fn vault_recall_and_encryption_flow_through_the_desktop_backend() {
 }
 
 #[test]
+fn saving_workspace_state_keeps_a_bookmark_added_on_disk() {
+    let workspace = TempDir::new().expect("temporary workspace");
+    let root = workspace.path().join("vault");
+    fs::create_dir_all(root.join(".painit")).expect("metadata directory");
+    let bookmarks_path = root.join(".painit/bookmarks.json");
+    fs::write(
+        &bookmarks_path,
+        r#"{"items":[{"type":"file","ctime":1,"path":"Alpha.md"}]}"#,
+    )
+    .expect("write bookmarks");
+    let backend = plugin_backend(workspace.path());
+    let loaded = backend.load_vault_settings(&root);
+
+    // Another tool adds a bookmark while the vault is open.
+    let added = r#"{"items":[{"type":"file","ctime":1,"path":"Alpha.md"},{"type":"file","ctime":9,"path":"Beta.md"}]}"#;
+    fs::write(&bookmarks_path, added).expect("write bookmarks");
+
+    // Saving pane state must not write bookmarks.json back from the old copy.
+    let mut next = loaded.clone();
+    let mut pane_state = painit_core::settings::WorkspaceConfig::default();
+    pane_state.set_pane(
+        "backlinks",
+        painit_core::settings::PaneState {
+            show_search: Some(true),
+            ..painit_core::settings::PaneState::default()
+        },
+    );
+    next.workspace = Some(pane_state);
+    let saved = backend
+        .save_vault_settings(&root, &loaded, &next)
+        .expect("save settings");
+
+    assert_eq!(
+        fs::read_to_string(&bookmarks_path).expect("read bookmarks"),
+        added
+    );
+    assert_eq!(
+        saved.bookmarks.items.len(),
+        2,
+        "the settings kept in memory carry the bookmark added on disk"
+    );
+}
+
+#[test]
 fn update_notes_round_trip_through_the_desktop_backend() {
     let workspace = TempDir::new().expect("temporary workspace");
     let data = TempDir::new().expect("data directory");
@@ -1174,13 +1218,16 @@ fn keychain_round_trips_and_feeds_plugin_secrets() {
     fs::create_dir_all(&root).expect("vault root");
     let backend = plugin_backend(workspace.path()).with_config_dir(config.path().to_path_buf());
 
-    assert!(backend.load_keychain(&root).is_empty());
+    assert!(backend.load_keychain(&root).expect("load keychain").is_empty());
     let mut keychain = painit_core::Keychain::new();
     keychain.set("API key", "sk-test").expect("valid secret");
     backend
         .save_keychain(&root, &keychain)
         .expect("save keychain");
-    assert_eq!(backend.load_keychain(&root).get("API key"), Some("sk-test"));
+    assert_eq!(
+        backend.load_keychain(&root).expect("load keychain").get("API key"),
+        Some("sk-test")
+    );
 
     let secrets = backend.plugin_secrets(Some(&root));
     assert_eq!(secrets.read("api key"), Some("sk-test".to_owned()));
