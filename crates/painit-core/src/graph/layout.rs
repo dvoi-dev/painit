@@ -53,10 +53,15 @@ impl Forces {
     pub fn from_config(config: &GraphConfig) -> Self {
         let default = Self::default();
         Self {
-            center: config.center_strength.unwrap_or(default.center),
-            repel: config.repel_strength.unwrap_or(default.repel),
-            link: config.link_strength.unwrap_or(default.link),
-            link_distance: config.link_distance.unwrap_or(default.link_distance),
+            center: clamp_force(config.center_strength, default.center, 0.0, 1.0),
+            repel: clamp_force(config.repel_strength, default.repel, 0.0, 20.0),
+            link: clamp_force(config.link_strength, default.link, 0.0, 1.0),
+            link_distance: clamp_force(
+                config.link_distance,
+                default.link_distance,
+                30.0,
+                500.0,
+            ),
         }
     }
 
@@ -67,6 +72,14 @@ impl Forces {
         let cubed = self.repel.abs().powi(3);
         if cubed < 1.0 { 1.0 } else { cubed }
     }
+}
+
+/// A force setting clamped to its slider range; a non-finite value falls back
+/// to `default`.
+fn clamp_force(value: Option<f32>, default: f32, min: f32, max: f32) -> f32 {
+    value
+        .filter(|value| value.is_finite())
+        .map_or(default, |value| value.clamp(min, max))
 }
 
 /// One simulated node.
@@ -702,6 +715,27 @@ mod tests {
             Forces::from_config(&crate::graph::settings::GraphConfig::default()),
             Forces::default()
         );
+    }
+
+    #[test]
+    fn extreme_force_config_values_are_clamped() {
+        let config = crate::graph::settings::GraphConfig {
+            center_strength: Some(f32::INFINITY),
+            repel_strength: Some(1e20),
+            link_strength: Some(f32::NAN),
+            link_distance: Some(-40.0),
+            ..crate::graph::settings::GraphConfig::default()
+        };
+        let forces = Forces::from_config(&config);
+        assert_eq!(forces.center, Forces::default().center);
+        assert_eq!(forces.repel, 20.0);
+        assert_eq!(forces.link, Forces::default().link);
+        assert_eq!(forces.link_distance, 30.0);
+        let mut layout = Layout::new(2, vec![(0, 1)], forces);
+        for _ in 0..300 {
+            layout.step();
+        }
+        assert!(layout.bodies.iter().all(|body| body.x.is_finite() && body.y.is_finite()));
     }
 
     #[test]
