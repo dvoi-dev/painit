@@ -26,6 +26,9 @@ const MAX_TREE_DEPTH: usize = 32;
 /// The most `/Names` tree entries and kids read for one outline. Every item
 /// may name a destination, so a per-lookup bound alone would multiply.
 const MAX_TREE_STEPS: usize = 10_000_000;
+/// The most bytes kept of an item's title. Every item may point `/Title` at
+/// one multi-megabyte string, so the item count alone bounds nothing.
+const MAX_TITLE_BYTES: usize = 1024;
 
 pub(crate) fn outline(pdf: &Pdf) -> Vec<OutlineItem> {
     let xref = pdf.xref();
@@ -73,17 +76,35 @@ pub(crate) fn outline(pdf: &Pdf) -> Vec<OutlineItem> {
                 stack.push((first, depth + 1));
             }
         }
-        let title = item
-            .get::<PdfString<'_>>(b"Title")
-            .map(|s| textstring::decode(s.as_bytes()))
-            .unwrap_or_default();
         items.push(OutlineItem {
-            title,
+            title: title(&item),
             page: dests.page_of_item(&item),
             depth,
         });
     }
     items
+}
+
+/// An item's `/Title`, decoded and cut to [`MAX_TITLE_BYTES`].
+fn title(item: &Dict<'_>) -> String {
+    let title = item
+        .get::<PdfString<'_>>(b"Title")
+        .map(|s| textstring::decode(s.as_bytes()))
+        .unwrap_or_default();
+    cut_to_limit(title)
+}
+
+/// `title` cut to [`MAX_TITLE_BYTES`] on a character boundary.
+fn cut_to_limit(mut title: String) -> String {
+    if title.len() <= MAX_TITLE_BYTES {
+        return title;
+    }
+    let mut end = MAX_TITLE_BYTES;
+    while !title.is_char_boundary(end) {
+        end -= 1;
+    }
+    title.truncate(end);
+    title
 }
 
 struct Dests<'a, 'd> {
@@ -210,4 +231,28 @@ impl<'a> Dests<'a, '_> {
 
 fn as_id(reference: ObjRef) -> ObjectIdentifier {
     reference.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_TITLE_BYTES, cut_to_limit};
+
+    #[test]
+    fn a_long_title_is_cut_on_a_character_boundary() {
+        let short = "One".to_string();
+        assert_eq!(cut_to_limit(short.clone()), short);
+
+        let exact = "a".repeat(MAX_TITLE_BYTES);
+        assert_eq!(cut_to_limit(exact.clone()), exact);
+
+        let long = "a".repeat(MAX_TITLE_BYTES + 1);
+        assert_eq!(cut_to_limit(long).len(), MAX_TITLE_BYTES);
+
+        // A three-byte character straddling the limit is dropped whole.
+        let mut mixed = "a".repeat(MAX_TITLE_BYTES - 1);
+        mixed.push('\u{2014}');
+        let cut = cut_to_limit(mixed);
+        assert_eq!(cut.len(), MAX_TITLE_BYTES - 1);
+        assert!(cut.chars().all(|c| c == 'a'));
+    }
 }

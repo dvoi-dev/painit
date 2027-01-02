@@ -5,7 +5,10 @@
 //! hue and saturation and has its HSL lightness turned over —
 //! black text 255, grey `#666666` 153, the `#808080` fill 127, pure red and
 //! blue unchanged, `#008000` green `(127, 255, 127)`; and an image is left
-//! as it is. Turning lightness over with hue and saturation kept is adding
+//! as it is. An image mask (`/ImageMask true`, a stencil) is not an image in
+//! that sense: it is painted with the content's own fill colour, which is
+//! turned over like any other colour of the page, so it is left out of the
+//! image boxes. Turning lightness over with hue and saturation kept is adding
 //! `1 - max - min` to every channel, which is what [`invert_lightness`] does.
 //! In the light theme the toggle changes nothing.
 
@@ -60,7 +63,13 @@ impl<'a> Device<'a> for ImageDevice {
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
 
-    fn draw_image(&mut self, _: Image<'a, '_>, props: ImageDrawProps<'a>) {
+    fn draw_image(&mut self, image: Image<'a, '_>, props: ImageDrawProps<'a>) {
+        // A stencil mask is painted with the content's fill colour, not with
+        // pixels of its own: its box holds the page's colours, which are
+        // turned over, so it is not an image here.
+        if matches!(image, Image::Stencil(_)) {
+            return;
+        }
         let corners = [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)]
             .map(|(x, y)| props.transform * Point::new(x, y));
         let xs = corners.map(|p| p.x as f32);
@@ -75,8 +84,9 @@ impl<'a> Device<'a> for ImageDevice {
     }
 }
 
-/// Where the page draws images, as pixel boxes `[x0, y0, x1, y1]` under
-/// `transform` (page space to pixels).
+/// Where the page draws raster images, as pixel boxes `[x0, y0, x1, y1]`
+/// under `transform` (page space to pixels). Stencil-mask images are left
+/// out: they paint the page's own colours.
 pub(crate) fn image_areas(
     page: &Page<'_>,
     settings: &InterpreterSettings,

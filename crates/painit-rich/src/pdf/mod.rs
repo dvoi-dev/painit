@@ -37,6 +37,7 @@
 
 mod items;
 mod outline;
+mod runs;
 mod selection;
 mod subpath;
 mod text;
@@ -113,7 +114,7 @@ pub struct Bitmap {
 
 /// One entry of the document outline (bookmarks). `page` is zero-based and
 /// `None` when the entry's destination could not be resolved; `depth` is 0 at
-/// the top level.
+/// the top level. `title` is cut to 1 KiB.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OutlineItem {
     pub title: String,

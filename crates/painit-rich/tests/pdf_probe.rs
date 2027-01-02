@@ -144,3 +144,52 @@ fn adapt_to_theme_turns_lightness_over_and_leaves_images() {
     let plain = doc.render(0, 1.0).unwrap();
     assert_eq!(plain.rgba[..3], [255, 255, 255]);
 }
+
+fn probe_document(resources: &str, content: &[u8], extra: &str) -> Document {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(b"%PDF-1.7\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n");
+    bytes.extend_from_slice(
+        format!(
+            "3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]/Resources<<{resources}>>/Contents 4 0 R>>endobj\n4 0 obj<</Length {}>>stream\n",
+            content.len()
+        )
+        .as_bytes(),
+    );
+    bytes.extend_from_slice(content);
+    bytes.extend_from_slice(b"\nendstream endobj\n");
+    bytes.extend_from_slice(extra.as_bytes());
+    bytes.extend_from_slice(b"trailer<</Root 1 0 R/Size 6>>\n%%EOF\n");
+    Document::open(bytes).unwrap_or_else(|error| panic!("{error}"))
+}
+
+#[test]
+fn fill_and_stroke_text_is_read_once() {
+    let doc = probe_document(
+        "/Font<</F1<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>",
+        b"BT /F1 12 Tf 2 Tr 10 50 Td (Title) Tj ET",
+        "",
+    );
+    assert_eq!(
+        doc.page_text(0).map(|text| text.trim().to_owned()),
+        Some("Title".to_owned())
+    );
+}
+
+#[test]
+fn a_stencil_mask_is_recoloured_as_page_colour() {
+    let doc = probe_document(
+        "",
+        b"0 g q 50 0 0 50 25 25 cm BI /W 1 /H 1 /IM true /BPC 1 ID \x00 EI Q",
+        "",
+    );
+    let theming = Theming {
+        background: [0x1c, 0x1c, 0x1c],
+    };
+    let bitmap = doc.render_with(0, 1.0, Some(theming)).unwrap();
+    let pixel = |x: u32, y: u32| {
+        let ix = ((y * bitmap.width + x) * 4) as usize;
+        [bitmap.rgba[ix], bitmap.rgba[ix + 1], bitmap.rgba[ix + 2]]
+    };
+    assert_eq!(pixel(10, 90), [28, 28, 28], "the ground");
+    assert_eq!(pixel(50, 50), [255, 255, 255], "the stencil mask");
+}

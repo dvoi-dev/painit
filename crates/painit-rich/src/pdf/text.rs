@@ -12,6 +12,8 @@ use hayro::hayro_interpret::{
 };
 use hayro::kurbo::{BezPath, Point, Rect};
 
+use crate::pdf::runs::DrawnRuns;
+
 /// A glyph's text with where it sits on the displayed page, in points.
 struct Placed {
     text: String,
@@ -27,6 +29,8 @@ struct Placed {
 #[derive(Default)]
 struct TextDevice {
     glyphs: Vec<Placed>,
+    /// The runs already read, so a run filled and then stroked is read once.
+    runs: DrawnRuns,
 }
 
 impl<'a> Device<'a> for TextDevice {
@@ -45,7 +49,11 @@ impl<'a> Device<'a> for TextDevice {
     fn pop_clip(&mut self) {}
     fn pop_transparency_group(&mut self) {}
 
-    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
+    fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
+        // A run filled and then stroked is handed over twice; read it once.
+        if self.runs.already_read(run, &props, mode) {
+            return;
+        }
         for glyph in run.glyphs() {
             let Some(unicode) = glyph.as_unicode() else {
                 continue;

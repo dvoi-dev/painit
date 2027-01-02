@@ -34,6 +34,8 @@ use hayro::hayro_interpret::{
 };
 use hayro::kurbo::{BezPath, Point, Rect};
 
+use crate::pdf::runs::DrawnRuns;
+
 /// Above the baseline, as a share of the size: the top of an item's box.
 const ASCENT: f32 = 0.8;
 /// A gap wider than this share of the size, inside a run, is a space.
@@ -291,8 +293,8 @@ impl Builder {
 #[derive(Default)]
 struct ItemDevice {
     builder: Builder,
-    /// The last run read: its length and first glyph's origin.
-    last_run: Option<(usize, u64, u64)>,
+    /// The runs already read, so a run filled and then stroked is read once.
+    runs: DrawnRuns,
 }
 
 impl<'a> Device<'a> for ItemDevice {
@@ -325,13 +327,7 @@ impl<'a> Device<'a> for ItemDevice {
 
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, mode: &DrawMode) {
         // A run filled and then stroked is handed over twice; read it once.
-        let key = run.glyphs().first().map(|first| {
-            let at = (props.transform * first.transform()) * Point::ZERO;
-            (run.glyphs().len(), at.x.to_bits(), at.y.to_bits())
-        });
-        let again = matches!(mode, DrawMode::Stroke(_)) && key.is_some() && key == self.last_run;
-        self.last_run = key;
-        if again {
+        if self.runs.already_read(run, &props, mode) {
             return;
         }
         for glyph in run.glyphs() {
