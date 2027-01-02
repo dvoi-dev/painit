@@ -153,7 +153,12 @@ pub(super) struct ComposerPick {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ComposerPickKind {
     Merge,
-    Extract { range: Range<usize>, heading: bool },
+    Extract {
+        range: Range<usize>,
+        /// The selected text when the picker opened, checked before applying.
+        expected: String,
+        heading: bool,
+    },
 }
 
 /// Pending file action that required an unsaved-changes confirmation.

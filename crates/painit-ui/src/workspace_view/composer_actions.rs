@@ -37,7 +37,16 @@ impl WorkspaceView {
         let Some((source, _)) = self.composer_source(cx) else {
             return;
         };
-        let range = self.editor.read(cx).selection_range();
+        let (range, expected) = {
+            let editor = self.editor.read(cx);
+            let range = editor.selection_range();
+            let expected = editor
+                .content()
+                .get(range.clone())
+                .unwrap_or_default()
+                .to_owned();
+            (range, expected)
+        };
         if range.is_empty() {
             self.status = "Select text to extract".to_owned();
             cx.notify();
@@ -48,6 +57,7 @@ impl WorkspaceView {
                 source,
                 kind: ComposerPickKind::Extract {
                     range,
+                    expected,
                     heading: false,
                 },
             },
@@ -74,11 +84,16 @@ impl WorkspaceView {
             return;
         };
         let initial = section.name.clone();
+        let expected = content
+            .get(section.range.clone())
+            .unwrap_or_default()
+            .to_owned();
         self.open_composer_pick(
             ComposerPick {
                 source,
                 kind: ComposerPickKind::Extract {
                     range: section.range,
+                    expected,
                     heading: true,
                 },
             },
@@ -168,8 +183,10 @@ impl WorkspaceView {
                     cx.notify();
                 }
             }
-            ComposerPickKind::Extract { range, .. } => {
-                self.perform_composer_extract(&pick.source, range, &target, place, cx);
+            ComposerPickKind::Extract {
+                range, expected, ..
+            } => {
+                self.perform_composer_extract(&pick.source, range, &expected, &target, place, cx);
             }
         }
     }
@@ -267,13 +284,19 @@ impl WorkspaceView {
         &mut self,
         source: &NoteId,
         range: std::ops::Range<usize>,
+        expected: &str,
         target: &NotePath,
         place: Placement,
         cx: &mut Context<Self>,
     ) {
-        match self
-            .session
-            .extract_from_note(source, range, target, place, Replacement::Link)
+        match self.session.extract_from_note(
+            source,
+            range,
+            expected,
+            target,
+            place,
+            Replacement::Link,
+        )
         {
             Ok(extraction) => {
                 self.note_histories.remove(source);
@@ -497,8 +520,10 @@ impl WorkspaceView {
             ComposerPickKind::Merge => {
                 self.submit_composer_pick(target.as_str().to_owned(), place, cx);
             }
-            ComposerPickKind::Extract { range, .. } => {
-                self.perform_composer_extract(&pick.source, range, &target, place, cx);
+            ComposerPickKind::Extract {
+                range, expected, ..
+            } => {
+                self.perform_composer_extract(&pick.source, range, &expected, &target, place, cx);
             }
         }
     }

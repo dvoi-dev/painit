@@ -205,6 +205,7 @@ fn extracting_from_a_windows_file_moves_the_selected_text() {
         .extract_from_note(
             &note,
             start..start + "three".len(),
+            "three",
             &NotePath::parse("b.md").unwrap(),
             Placement::Append,
             Replacement::None,
@@ -484,7 +485,7 @@ fn composing_and_creating_never_overwrite_unseen_changes() {
     for target in [&b, &new] {
         assert!(
             session
-                .extract_from_note(&note, 0..4, target, Placement::Append, Replacement::None)
+                .extract_from_note(&note, 0..4, "pick", target, Placement::Append, Replacement::None)
                 .is_err()
         );
     }

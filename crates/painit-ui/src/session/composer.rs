@@ -53,7 +53,11 @@ impl Session {
 
     /// Fails when `note` changed on disk since it was read, so that a rewrite
     /// never drops another program's changes.
-    fn check_unchanged_on_disk(&self, note: &NoteId, path: &NotePath) -> Result<(), SessionError> {
+    pub(super) fn check_unchanged_on_disk(
+        &self,
+        note: &NoteId,
+        path: &NotePath,
+    ) -> Result<(), SessionError> {
         let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
         let expected = context
             .drafts
@@ -384,6 +388,7 @@ impl Session {
         &mut self,
         source: &NoteId,
         range: Range<usize>,
+        expected_text: &str,
         target_path: &NotePath,
         place: Placement,
         replacement: Replacement,
@@ -411,6 +416,11 @@ impl Session {
         {
             return Err(SessionError::InvalidRequest(
                 "Select text inside the note to extract".to_owned(),
+            ));
+        }
+        if source_text.get(range.clone()) != Some(expected_text) {
+            return Err(SessionError::InvalidRequest(
+                "The note changed; select the text again".to_owned(),
             ));
         }
         let target_id = NoteId::from_path(target_path);
@@ -560,6 +570,7 @@ mod tests {
             .extract_from_note(
                 &source,
                 7..14,
+                "PICK ME",
                 &path("extracted.md"),
                 Placement::Append,
                 Replacement::Link,
@@ -597,6 +608,7 @@ mod tests {
             .extract_from_note(
                 &source,
                 7..14,
+                "PICK ME",
                 &path("target.md"),
                 Placement::Append,
                 Replacement::Embed,
@@ -614,6 +626,33 @@ mod tests {
     }
 
     #[test]
+    fn extracting_refuses_when_the_source_text_changed_under_the_range() {
+        let (backend, mut session) = session_with(
+            &[("source.md", "intro\nMOVE\nkeep\n")],
+            VaultSettings::default(),
+        );
+        let source = note_id("source.md");
+        session.open_note(source.clone()).unwrap();
+        session.set_note_content(&source, "added\nintro\nMOVE\nkeep\n".to_owned());
+        let result = session.extract_from_note(
+            &source,
+            6..10,
+            "MOVE",
+            &path("target.md"),
+            Placement::Append,
+            Replacement::Link,
+        );
+        match result {
+            Err(SessionError::InvalidRequest(message)) => {
+                assert!(message.contains("changed"), "{message}");
+            }
+            _ => panic!("expected InvalidRequest for a changed source"),
+        }
+        assert!(!backend.has_note("target.md"));
+        assert!(backend.note("source.md").unwrap().contains("MOVE"));
+    }
+
+    #[test]
     fn extracting_without_a_selection_is_rejected() {
         let (_, mut session) = session_with(&[("source.md", "body\n")], VaultSettings::default());
         let source = note_id("source.md");
@@ -621,6 +660,7 @@ mod tests {
         let result = session.extract_from_note(
             &source,
             2..2,
+            "",
             &path("target.md"),
             Placement::Append,
             Replacement::Link,
