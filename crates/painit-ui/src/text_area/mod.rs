@@ -2426,15 +2426,7 @@ impl TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.clear_table_selection();
-        if self.table_delete_blocked(HorizontalDirection::Left) {
-            cx.notify();
-            return;
-        }
-        if self.buffer.delete_word(HorizontalDirection::Left) == EditOutcome::Changed {
-            self.emit_changed(cx);
-        }
-        cx.notify();
+        self.delete_word(HorizontalDirection::Left, cx);
     }
 
     fn delete_word_right(
@@ -2443,12 +2435,26 @@ impl TextArea {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.delete_word(HorizontalDirection::Right, cx);
+    }
+
+    /// Ctrl+Backspace and Ctrl+Delete: removes one word, stopping at the
+    /// caret's table cell edge so a compact row's `|` separators stay.
+    fn delete_word(&mut self, direction: HorizontalDirection, cx: &mut Context<Self>) {
         self.clear_table_selection();
-        if self.table_delete_blocked(HorizontalDirection::Right) {
+        if self.table_delete_blocked(direction) {
             cx.notify();
             return;
         }
-        if self.buffer.delete_word(HorizontalDirection::Right) == EditOutcome::Changed {
+        if let Some(range) = self.table_word_delete_range(direction) {
+            if range.is_empty() {
+                cx.notify();
+            } else {
+                self.replace_range_with_kind(range, "", EditKind::Other, cx);
+            }
+            return;
+        }
+        if self.buffer.delete_word(direction) == EditOutcome::Changed {
             self.emit_changed(cx);
         }
         cx.notify();
@@ -2485,6 +2491,31 @@ impl TextArea {
     fn table_cell_bounds_at_caret(&self) -> Option<Range<usize>> {
         let at = painit_core::text::table::table_at(self.buffer.content(), self.buffer.cursor())?;
         painit_core::text::table::cell_bounds(&at, at.row, at.col)
+    }
+
+    /// The range a word deletion covers inside the caret's table cell, or
+    /// `None` when the caret is not editing one. A compact table writes its
+    /// cells as `|a|(x)|`, and the word scan treats `|` and `(` as one run, so
+    /// the range is clamped to the cell instead of reaching the separator.
+    fn table_word_delete_range(&self, direction: HorizontalDirection) -> Option<Range<usize>> {
+        if !self.live_preview
+            || self.buffer.mode != InputMode::MultiLine
+            || !self.selection_range().is_empty()
+            || !self.buffer.core.in_table()
+        {
+            return None;
+        }
+        let bounds = self.table_cell_bounds_at_caret()?;
+        let cursor = self.buffer.cursor();
+        let range = match direction {
+            HorizontalDirection::Left => {
+                self.buffer.core.word_left(cursor).max(bounds.start)..cursor
+            }
+            HorizontalDirection::Right => {
+                cursor..self.buffer.core.word_right(cursor).min(bounds.end)
+            }
+        };
+        Some(range)
     }
 
     /// Whether a deletion at the caret would remove table syntax instead of
@@ -3064,4 +3095,57 @@ pub fn find_all(content: &str, needle: &str) -> Vec<Range<usize>> {
         .take(MAX_FIND_MATCHES)
         .map(|(start, matched)| start..start.saturating_add(matched.len()))
         .collect()
+}
+
+#[cfg(test)]
+mod table_word_delete_tests {
+    use super::{HorizontalDirection, InputMode, TextArea, TextAreaColors};
+    use gpui::TestAppContext;
+
+    /// A compact table whose `|` and `(` share one word-scan class.
+    const COMPACT: &str = "|a|b|\n|-|-|\n|(x)|y|\n";
+
+    fn editor_with(cx: &mut TestAppContext, source: &'static str) -> gpui::Entity<TextArea> {
+        use gpui::AppContext as _;
+
+        cx.new(|cx| {
+            let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+            editor.load_content(source, cx);
+            editor
+        })
+    }
+
+    #[gpui::test]
+    fn deleting_a_word_backwards_stops_at_the_cell_edge(cx: &mut TestAppContext) {
+        let editor = editor_with(cx, COMPACT);
+        let caret = COMPACT.find('(').expect("the cell has text") + 1;
+        editor.update(cx, |editor, cx| {
+            editor.set_selection(caret, caret, cx);
+            assert!(!editor.table_delete_blocked(HorizontalDirection::Left));
+            editor.delete_word(HorizontalDirection::Left, cx);
+        });
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.content(), "|a|b|\n|-|-|\n|x)|y|\n");
+            assert_eq!(painit_core::text::table::tables(editor.content()).len(), 1);
+        });
+    }
+
+    #[gpui::test]
+    fn deleting_a_word_forwards_stops_at_the_cell_edge(cx: &mut TestAppContext) {
+        // The cell holds only `)`, which the word scan runs together with the
+        // next separator; the deletion stops at the cell edge instead.
+        let source = "|x|y|z|\n|-|-|-|\n|a|)|b|\n";
+        let editor = editor_with(cx, source);
+        let caret = source.find(')').expect("the cell has text");
+        editor.update(cx, |editor, cx| {
+            editor.set_selection(caret, caret, cx);
+            editor.delete_word(HorizontalDirection::Right, cx);
+        });
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.content(), "|x|y|z|\n|-|-|-|\n|a||b|\n");
+            let at = painit_core::text::table::table_at(editor.content(), caret)
+                .expect("the table stays a table");
+            assert_eq!(at.table.columns(), 3, "no cell separator was removed");
+        });
+    }
 }
