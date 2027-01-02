@@ -3,7 +3,7 @@
 | Area | Purpose |
 | --- | --- |
 | [user/](user/README.md) | User guide |
-| [roadmap.md](roadmap.md) | Plain list of features still to come |
+| [roadmap.md](roadmap.md) | Ordered list of work still to come, with sub-points |
 | [plugin-sdk.md](plugin-sdk.md) | Plugin SDK: declarative and Wasm plugin authoring guide |
 | [architecture/overview.md](architecture/overview.md) | Crates, responsibilities, and allowed dependencies |
 | [performance/obsidian-vs-painit.md](performance/obsidian-vs-painit.md) | Obsidian vs painit performance comparison |

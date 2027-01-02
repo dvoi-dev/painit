@@ -27,7 +27,7 @@ ADR-0001 required an approved specification for every feature and planned the wo
 Option 3:
 
 - `docs/specs/` and `.plans/` are removed. References to SPEC-0001 in older ADRs are historical.
-- The [roadmap](../roadmap.md) is a plain list of upcoming work without phases, dates, or release targets.
+- The [roadmap](../roadmap.md) is an ordered list of upcoming work, each step with its sub-points, without phases, dates, or release targets. The order is the plan; a step depends on the ones above it.
 - The [user guide](../user/README.md) describes what the app does. ADRs record architecture decisions.
 - Issues are optional.
 - A PR covers one topic unless it is declared an `MPR`. The agent or the owner may declare it.
