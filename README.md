@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/dvoi-dev/painit/releases/latest">Download</a> ·
+  <a href="https://github.com/DamavoiZ/painit/releases/latest">Download</a> ·
   <a href="docs/user/README.md">User guide</a> ·
   <a href="docs/roadmap.md">Roadmap</a> ·
   <a href="CHANGELOG.md">Changelog</a>
@@ -45,7 +45,7 @@ Cloud sync, user accounts, real-time collaboration, mobile apps, and an embedded
 
 ### Prebuilt (Linux x86_64)
 
-Download the `.AppImage` or the `.tar.gz` from the [latest release](https://github.com/dvoi-dev/painit/releases/latest). Each file has a matching `.sha256` checksum.
+Download the `.AppImage` or the `.tar.gz` from the [latest release](https://github.com/DamavoiZ/painit/releases/latest). Each file has a matching `.sha256` checksum.
 
 ```bash
 sha256sum -c painit-<version>-linux-x86_64.AppImage.sha256

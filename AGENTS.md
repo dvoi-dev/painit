@@ -1,6 +1,6 @@
 # AGENTS.md
 
-`painit` (`dvoi-dev/painit`) is a local-first, plugin-based desktop Markdown note-taking app in pure Rust, built on GPUI. Linux (Wayland and X11) comes first; Windows and macOS are kept possible.
+`painit` (`DamavoiZ/painit`) is a local-first, plugin-based desktop Markdown note-taking app in pure Rust, built on GPUI. Linux (Wayland and X11) comes first; Windows and macOS are kept possible.
 
 This file is the entry point for agents and contributors. The rules left here are the ones with a real cost when ignored; everything else is your call.
 

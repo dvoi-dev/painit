@@ -35,7 +35,7 @@ you spend time on it. Architecture decisions are recorded as
 
 ## Set up a development tree
 
-1. Fork [dvoi-dev/painit](https://github.com/dvoi-dev/painit) and clone your
+1. Fork [DamavoiZ/painit](https://github.com/DamavoiZ/painit) and clone your
    fork.
 2. Install a current stable Rust toolchain. The workspace needs Rust `1.100`
    or newer. [`rust-toolchain.toml`](rust-toolchain.toml) selects stable with
@@ -144,7 +144,7 @@ for review.
    trailers out of the message.
 
 3. Push the branch to your fork and open a pull request against
-   `dvoi-dev/painit` `main`. Use a Conventional Commit title so the GitHub
+   `DamavoiZ/painit` `main`. Use a Conventional Commit title so the GitHub
    title check can pass. Fill out the
    [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
 4. Wait for review. Accepted pull requests are squash-merged when CI is green.
