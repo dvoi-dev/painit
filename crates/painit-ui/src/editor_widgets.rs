@@ -24,8 +24,8 @@
               device pixels, and every height and width here is non-negative and bounded"
 )]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -43,9 +43,6 @@ use crate::theme::{FONT_TEXT, LINE_HEIGHT_NORMAL, Theme};
 
 /// Room above and below a widget, in pixels.
 pub(crate) const WIDGET_MARGIN: f32 = 8.0;
-
-/// How many parsed widget sources are kept.
-const PARSE_CACHE_LIMIT: usize = 128;
 
 /// What kind of block a widget draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,8 +70,78 @@ pub(crate) struct Widget {
     pub kind: WidgetKind,
     /// The fence body for Mermaid and math, the whole block otherwise.
     pub source: Rc<str>,
+    /// The parsed form of [`Self::source`], shared with the block it came from
+    /// so drawing the widget again does not parse it again.
+    parsed: ParsedSource,
     /// The caret and selection in an active table, in bytes of [`Self::source`].
     pub editing: Option<TableCaret>,
+}
+
+/// The parsed form of one block's source.
+///
+/// A frame that changes what is shown rebuilds the widget list, and every
+/// widget's element parses its source to draw it. Keeping the parse with the
+/// block makes both free: the block rescans only where the note changed, and
+/// a widget built from it reuses the same parse.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ParsedSource(Rc<RefCell<ParsedCell>>);
+
+#[derive(Debug, Default)]
+struct ParsedCell {
+    /// The Callout Studio registry the cached parse was made with, kept by
+    /// identity: the editor swaps the whole `Arc` when the definitions change.
+    callouts: Option<Arc<CalloutRegistry>>,
+    parsed: Option<Rc<ParsedMarkdown>>,
+    /// How many times this source has been parsed, for tests.
+    #[cfg(test)]
+    parses: usize,
+}
+
+impl ParsedSource {
+    /// The parsed form of `source` for `callouts`, parsed the first time it
+    /// is asked for and again only when `callouts` is another registry.
+    fn parse(&self, source: &str, callouts: Option<&Arc<CalloutRegistry>>) -> Rc<ParsedMarkdown> {
+        if let Some(parsed) = self.cached(callouts) {
+            return parsed;
+        }
+        let parsed = Rc::new(callouts.map_or_else(
+            || preview::parse_markdown(source),
+            |registry| preview::parse_markdown_with_callouts(source, Arc::clone(registry)),
+        ));
+        let mut cell = self.0.borrow_mut();
+        #[cfg(test)]
+        {
+            cell.parses = cell.parses.saturating_add(1);
+        }
+        cell.callouts = callouts.cloned();
+        cell.parsed = Some(Rc::clone(&parsed));
+        parsed
+    }
+
+    /// The parse already made for `callouts`, if there is one.
+    fn cached(&self, callouts: Option<&Arc<CalloutRegistry>>) -> Option<Rc<ParsedMarkdown>> {
+        let cell = self.0.borrow();
+        let parsed = cell.parsed.as_ref()?;
+        let same = match (&cell.callouts, callouts) {
+            (None, None) => true,
+            (Some(cached), Some(current)) => Arc::ptr_eq(cached, current),
+            _ => false,
+        };
+        same.then(|| Rc::clone(parsed))
+    }
+
+    /// How many times this source has been parsed, for tests.
+    #[cfg(test)]
+    pub(crate) fn parses(&self) -> usize {
+        self.0.borrow().parses
+    }
+}
+
+/// A cached parse is not part of what a widget draws.
+impl PartialEq for ParsedSource {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// Caret and selection inside an editable table widget.
@@ -246,7 +313,34 @@ pub(crate) fn detect(content: &str, active_line: usize) -> Vec<Widget> {
 struct Block {
     start: usize,
     end: usize,
-    widget: Option<(WidgetKind, Rc<str>)>,
+    widget: Option<BlockWidget>,
+}
+
+/// What a block draws, with the parse of its source kept beside it so a new
+/// widget from an unchanged block draws without parsing again.
+#[derive(Debug, Clone)]
+struct BlockWidget {
+    kind: WidgetKind,
+    source: Rc<str>,
+    parsed: ParsedSource,
+}
+
+impl BlockWidget {
+    fn new(kind: WidgetKind, source: Rc<str>) -> Self {
+        Self {
+            kind,
+            source,
+            parsed: ParsedSource::default(),
+        }
+    }
+}
+
+/// Two block widgets are the same when they draw the same thing; the parse
+/// they carry is a cache, not part of what they are.
+impl PartialEq for BlockWidget {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.source == other.source
+    }
 }
 
 /// The blocks of a text, rescanned where an edit can change them.
@@ -261,12 +355,13 @@ impl Blocks {
     /// Every block Live Preview can draw, in line order.
     pub(crate) fn widgets(&self) -> impl Iterator<Item = Widget> + '_ {
         self.blocks.iter().filter_map(|block| {
-            let (kind, source) = block.widget.as_ref()?;
+            let widget = block.widget.as_ref()?;
             Some(Widget {
                 start: block.start,
                 end: block.end,
-                kind: *kind,
-                source: Rc::clone(source),
+                kind: widget.kind,
+                source: Rc::clone(&widget.source),
+                parsed: widget.parsed.clone(),
                 editing: None,
             })
         })
@@ -331,7 +426,8 @@ impl Blocks {
                     "math" | "latex" | "katex" => Some(WidgetKind::Math),
                     _ => None,
                 };
-                let widget = kind.map(|kind| (kind, lines.join(index + 1..end).into()));
+                let widget =
+                    kind.map(|kind| BlockWidget::new(kind, lines.join(index + 1..end).into()));
                 found.push(Block {
                     start: index,
                     end,
@@ -342,7 +438,7 @@ impl Blocks {
                 found.push(Block {
                     start: index,
                     end,
-                    widget: Some((kind, source.into())),
+                    widget: Some(BlockWidget::new(kind, source.into())),
                 });
                 index = end + 1;
             } else {
@@ -507,7 +603,15 @@ impl Widget {
                 let active = self.active_table_cell().and_then(|(row, col, range)| {
                     self.source.get(range).map(|text| (row, col, text))
                 });
-                table_height(&self.source, width, font_size, active, embed, window)
+                table_height(
+                    &self.source,
+                    &self.parsed(None),
+                    width,
+                    font_size,
+                    active,
+                    embed,
+                    window,
+                )
             }
             WidgetKind::Callout => {
                 let inner_width = (width - 28.0).max(font_size);
@@ -525,6 +629,28 @@ impl Widget {
             WidgetKind::Media => media_height(&self.source, width, line_height, embed),
         }
         .max(line_height)
+    }
+
+    /// The parsed form of the widget's source.
+    ///
+    /// Only a callout block draws through Callout Studio definitions, so only
+    /// it parses with them: every other block keeps one parse whatever
+    /// registry the editor holds, including the one the table geometry asks
+    /// for.
+    #[must_use]
+    pub(crate) fn parsed(&self, callouts: Option<&Arc<CalloutRegistry>>) -> Rc<ParsedMarkdown> {
+        let callouts = if self.kind == WidgetKind::Callout {
+            callouts
+        } else {
+            None
+        };
+        self.parsed.parse(&self.source, callouts)
+    }
+
+    /// How many times this widget's source has been parsed, for tests.
+    #[cfg(test)]
+    pub(crate) fn parses(&self) -> usize {
+        self.parsed.parses()
     }
 
     /// The active cell of an editable table: its row, column, and byte range
@@ -551,6 +677,7 @@ impl Widget {
             .and_then(|(row, col, range)| self.source.get(range).map(|text| (row, col, text)));
         table_geometry(
             &self.source,
+            &self.parsed(None),
             f32::from(width).max(1.0),
             font_size,
             active,
@@ -606,7 +733,7 @@ impl Widget {
                 Err(error) => widget_error(&error.message, theme, font_size),
             },
             WidgetKind::Table | WidgetKind::Callout | WidgetKind::Media => {
-                let parsed = parsed_source_with(&self.source, callouts);
+                let parsed = self.parsed(callouts);
                 if self.kind == WidgetKind::Table
                     && let Some((row, col, text)) =
                         self.active_table_cell().and_then(|(row, col, range)| {
@@ -710,39 +837,6 @@ pub(crate) fn layout(
     Rows { rows, height: top }
 }
 
-fn parsed_source(source: &str) -> ParsedMarkdown {
-    parsed_source_with(source, None)
-}
-
-fn parsed_source_with(source: &str, callouts: Option<&Arc<CalloutRegistry>>) -> ParsedMarkdown {
-    static CACHE: OnceLock<Mutex<HashMap<(String, u64), ParsedMarkdown>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut hasher = DefaultHasher::new();
-    callouts.hash(&mut hasher);
-    let key = (source.to_owned(), hasher.finish());
-    let cached = {
-        let guard = cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.get(&key).cloned()
-    };
-    if let Some(parsed) = cached {
-        return parsed;
-    }
-    let parsed = callouts.map_or_else(
-        || preview::parse_markdown(source),
-        |registry| preview::parse_markdown_with_callouts(source, Arc::clone(registry)),
-    );
-    let mut cache = cache
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if cache.len() >= PARSE_CACHE_LIMIT {
-        cache.clear();
-    }
-    cache.insert(key, parsed.clone());
-    parsed
-}
-
 fn link_handler() -> LinkHandler {
     Rc::new(|_, _| {})
 }
@@ -751,13 +845,14 @@ fn link_handler() -> LinkHandler {
 /// `preview::render_table`'s flex layout.
 fn table_height(
     source: &str,
+    parsed: &ParsedMarkdown,
     width: f32,
     font_size: f32,
     active_cell: Option<(usize, usize, &str)>,
     embed: Option<&dyn EmbedResolver>,
     window: &Window,
 ) -> Pixels {
-    table_geometry(source, width, font_size, active_cell, embed, window).map_or_else(
+    table_geometry(source, parsed, width, font_size, active_cell, embed, window).map_or_else(
         || px(font_size * LINE_HEIGHT_NORMAL),
         |geometry| geometry.height,
     )
@@ -792,6 +887,7 @@ struct CellToken {
 /// the row height while the caret is in it.
 fn table_geometry(
     source: &str,
+    parsed: &ParsedMarkdown,
     width: f32,
     font_size: f32,
     active_cell: Option<(usize, usize, &str)>,
@@ -805,7 +901,6 @@ fn table_geometry(
     const CELL_PAD_Y: f32 = 6.0;
     const MIN_CELL_WIDTH: f32 = 60.0;
 
-    let parsed = parsed_source(source);
     let (header, body) = parsed.blocks().iter().find_map(|block| match block {
         preview::MarkdownBlock::Table { header, rows, .. } => Some((header, rows)),
         _ => None,

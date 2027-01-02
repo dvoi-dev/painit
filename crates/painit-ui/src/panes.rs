@@ -107,7 +107,8 @@ impl MentionFinder {
         let mut fenced: Option<Vec<Range<usize>>> = None;
         let mut candidates = Vec::new();
         for found in matcher.find_overlapping_iter(&folded) {
-            let regions = fenced.get_or_insert_with(|| fenced_ranges(&folded));
+            let regions =
+                fenced.get_or_insert_with(|| painit_core::text::fence::code_ranges(&folded));
             if found.start() < body_start
                 || regions.iter().any(|region| region.contains(&found.start()))
                 || inside_url(&folded, found.start())
@@ -226,36 +227,6 @@ fn word_bounded(text: &str, range: &Range<usize>) -> bool {
 /// Returns whether `character` may be part of a name.
 fn is_word_char(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
-}
-
-/// Returns byte ranges covered by fenced code blocks.
-fn fenced_ranges(text: &str) -> Vec<Range<usize>> {
-    let mut regions = Vec::new();
-    let mut open: Option<(u8, usize)> = None;
-    let mut offset: usize = 0;
-    for line in text.split_inclusive('\n') {
-        let trimmed = line.trim_start();
-        let marker = trimmed.bytes().next();
-        let len = trimmed
-            .bytes()
-            .take_while(|byte| Some(*byte) == marker)
-            .count();
-        if len >= 3 && matches!(marker, Some(b'`' | b'~')) {
-            match open {
-                Some((open_marker, start)) if open_marker == marker.unwrap_or(open_marker) => {
-                    regions.push(start..offset.saturating_add(line.len()));
-                    open = None;
-                }
-                None => open = Some((marker.unwrap_or(b'`'), offset)),
-                Some(_) => {}
-            }
-        }
-        offset = offset.saturating_add(line.len());
-    }
-    if let Some((_, start)) = open {
-        regions.push(start..text.len());
-    }
-    regions
 }
 
 /// Whether `at` sits inside a bare or bracketed URL.
@@ -970,16 +941,30 @@ impl TagSortOrder {
     }
 }
 
+/// The deepest a tag path nests in the tree. The rest of a longer path stays
+/// together in the leaf at this depth, so a tag of thousands of segments
+/// neither recurses thousands of levels nor builds thousands of full paths.
+const MAX_TAG_DEPTH: usize = 32;
+
 /// Builds a `/`-separated tag tree from `(tag, count)` pairs.
 #[must_use]
 pub fn tag_tree(tags: impl IntoIterator<Item = (String, usize)>) -> Vec<TagNode> {
     let mut roots: BTreeMap<String, TagBuilder> = BTreeMap::new();
     for (tag, count) in tags {
-        let mut segments = tag.split('/').filter(|segment| !segment.is_empty());
+        let mut segments: Vec<String> = tag
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if segments.len() > MAX_TAG_DEPTH {
+            let tail = segments.split_off(MAX_TAG_DEPTH - 1).join("/");
+            segments.push(tail);
+        }
+        let mut segments = segments.into_iter();
         let Some(first) = segments.next() else {
             continue;
         };
-        let root = roots.entry(first.to_owned()).or_default();
+        let root = roots.entry(first).or_default();
         root.insert(segments, count);
     }
     finish_tag_nodes("", roots)
@@ -1053,11 +1038,11 @@ struct TagBuilder {
 }
 
 impl TagBuilder {
-    fn insert<'a>(&mut self, mut segments: impl Iterator<Item = &'a str>, count: usize) {
+    fn insert(&mut self, mut segments: impl Iterator<Item = String>, count: usize) {
         match segments.next() {
             Some(segment) => self
                 .children
-                .entry(segment.to_owned())
+                .entry(segment)
                 .or_default()
                 .insert(segments, count),
             None => self.own = self.own.saturating_add(count),
@@ -1247,6 +1232,31 @@ mod tests {
     }
 
     #[test]
+    fn mentions_skip_every_kind_of_code_fence() {
+        let finder = MentionFinder::from_names(vec![("alpha".to_owned(), id("Alpha.md"))]);
+        // A fence inside a callout.
+        assert!(
+            finder.find("> ```\n> Alpha\n> ```\n").is_empty(),
+            "a quoted fence hides its body"
+        );
+        // A longer fence whose body shows a shorter one.
+        assert!(
+            finder.find("````md\n```\nAlpha\n```\n````\n").is_empty(),
+            "a three-backtick example does not close a four-backtick fence"
+        );
+        // A fence inside a list item.
+        assert!(
+            finder.find("- ```\n  Alpha\n  ```\n").is_empty(),
+            "a fence in a list item hides its body"
+        );
+        // An inline code span is not a fence.
+        let text = "```x``` y\nAlpha\n";
+        let found = finder.find(text);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(&text[found[0].range.clone()], "Alpha");
+    }
+
+    #[test]
     fn mentions_match_every_candidate_name_in_one_pass() {
         let finder = MentionFinder::from_names(vec![
             ("plan".to_owned(), id("plan.md")),
@@ -1373,6 +1383,30 @@ mod tests {
         assert_eq!(project.count, 3);
         assert_eq!(project.children[0].full, "project/painit");
         assert_eq!(tree.len(), 2);
+    }
+
+    #[test]
+    fn a_deeply_nested_tag_stays_bounded() {
+        let deep = "a/".repeat(20_000);
+        let tree = tag_tree([(deep, 1)]);
+        assert_eq!(tree.len(), 1);
+        let root = &tree[0];
+        assert_eq!(root.count, 1);
+        let mut depth = 1;
+        let mut leaf = root;
+        while let Some(child) = leaf.children.first() {
+            depth += 1;
+            leaf = child;
+        }
+        assert!(depth <= 32, "the tree nests {depth} levels deep");
+        // The rest of the path is one leaf, and the tree still walks.
+        assert!(leaf.name.contains("a/a/"), "the tail stays in one leaf");
+        assert!(root.full.len() < 100, "no full path is built past the cap");
+        assert_eq!(flatten_tag_tree(&tree).len(), depth);
+        let mut sorted = tree.clone();
+        sort_tag_tree(&mut sorted, TagSortOrder::Frequency);
+        sort_tag_tree(&mut sorted, TagSortOrder::Alphabetical);
+        assert_eq!(filter_tag_tree(&sorted, "a").len(), 1);
     }
 
     #[test]

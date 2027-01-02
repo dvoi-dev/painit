@@ -386,17 +386,18 @@ impl WorkspaceView {
         };
         // The mention was found in the file's bytes; the edit happens in the
         // editor's form of the text.
-        let range = self
+        let raw = self
             .session
             .index()
             .and_then(|index| index.content(&source))
-            .map_or_else(
-                || range.clone(),
-                |raw| {
-                    painit_core::text::FileText::offset_in_text(raw, range.start)
-                        ..painit_core::text::FileText::offset_in_text(raw, range.end)
-                },
-            );
+            .map(str::to_owned);
+        let range = raw.as_deref().map_or_else(
+            || range.clone(),
+            |raw| {
+                painit_core::text::FileText::offset_in_text(raw, range.start)
+                    ..painit_core::text::FileText::offset_in_text(raw, range.end)
+            },
+        );
         let active_loaded = self.session.active_note() == Some(&source)
             && self.loaded_note.as_ref() == Some(&source);
         if active_loaded {
@@ -407,9 +408,24 @@ impl WorkspaceView {
                 return;
             }
             self.editor.update(cx, |editor, cx| {
-                editor.replace_text_at(range, &link, cx);
+                editor.insert_into_text(range, &link, link.len(), cx);
             });
         } else {
+            // This path rewrites the file without the editor, so the link is
+            // escaped for the table cell it lands in here.
+            let link = raw.as_deref().map_or_else(
+                || link.clone(),
+                |raw| {
+                    let text = painit_core::text::FileText::parse(raw);
+                    let (escaped, _) = crate::text_area::escaped_for_cells(
+                        text.text(),
+                        range.start,
+                        &link,
+                        link.len(),
+                    );
+                    escaped
+                },
+            );
             match self
                 .session
                 .replace_note_span(&source, range, &mentioned, &link)

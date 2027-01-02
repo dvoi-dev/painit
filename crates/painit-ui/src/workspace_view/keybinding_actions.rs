@@ -1093,9 +1093,13 @@ impl WorkspaceView {
         let end = line_start
             .saturating_add(triggered.range.end)
             .saturating_add(insertion.consume);
-        let cursor = start.saturating_add(insertion.cursor);
         self.editor.update(cx, |editor, cx| {
-            editor.replace_text_at(start..end, &insertion.text, cx);
+            let cursor = start.saturating_add(editor.insert_into_text(
+                start..end,
+                &insertion.text,
+                insertion.cursor,
+                cx,
+            ));
             editor.set_selection(cursor, cursor, cx);
         });
         self.suggest_popover.clear();

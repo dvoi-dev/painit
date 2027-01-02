@@ -673,7 +673,7 @@ impl WorkspaceView {
         if let Some(active) = active {
             notes.push(active.clone());
         }
-        collect_preview_notes(self.session.workspace(), &mut notes);
+        collect_preview_notes_for(self.session.workspace(), self.stacked_tabs, &mut notes);
         notes.sort();
         notes.dedup();
         for note in &notes {
@@ -989,7 +989,7 @@ impl WorkspaceView {
         self.preview_cache
             .retain(|note, _| self.session.note_revision(note) != 0);
         let mut visible_notes = Vec::new();
-        collect_preview_notes(self.session.workspace(), &mut visible_notes);
+        collect_preview_notes_for(self.session.workspace(), self.stacked_tabs, &mut visible_notes);
         let options = self.reading_options();
         let plugins = self.session.plugin_generation();
         let callouts = self.session.callout_registry();

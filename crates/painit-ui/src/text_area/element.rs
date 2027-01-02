@@ -100,12 +100,22 @@ impl Render for TextArea {
         if window.is_a11y_active() {
             root = root.aria_value(self.buffer.content().to_owned());
         }
-        let gutter = if self.chrome.line_numbers && !self.chrome.right_to_left {
-            px(editor_preview::GUTTER_WIDTH)
-        } else {
-            px(0.0)
-        };
-        for row in self.rows.rows.iter().copied() {
+        let gutter = self.gutter_width();
+        // Only the rows on screen build a widget element: a long note's
+        // off-screen tables, callouts and embeds cost nothing until they
+        // scroll into view. The content mask is a frame old, so the editor's
+        // painted bounds move with the scroll that happened since.
+        let visible = self.last_bounds.map(|mut bounds| {
+            bounds.origin.y += self.scroll_handle.offset().y - self.painted_scroll.y;
+            visible_row_range(bounds, &self.rows, window)
+        });
+        for (row_index, row) in self.rows.rows.iter().copied().enumerate() {
+            if visible
+                .as_ref()
+                .is_some_and(|visible| !visible.contains(&row_index))
+            {
+                continue;
+            }
             let Some(widget_index) = row.widget else {
                 continue;
             };
@@ -601,8 +611,10 @@ impl Element for TextAreaElement {
         for quad in prepaint.quads.drain(..) {
             window.paint_quad(quad);
         }
-        self.input
-            .update(cx, |input, _cx| input.last_bounds = Some(bounds));
+        self.input.update(cx, |input, _cx| {
+            input.last_bounds = Some(bounds);
+            input.painted_scroll = input.scroll_handle.offset();
+        });
     }
 }
 

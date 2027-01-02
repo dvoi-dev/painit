@@ -1973,3 +1973,76 @@ fn dragging_across_table_cells_selects_the_block(cx: &mut gpui::TestAppContext) 
         });
     });
 }
+
+#[gpui::test]
+fn the_ime_rectangle_is_known_while_composing_on_a_far_line(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let source = (0..40)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source.as_str(), cx);
+        editor
+    });
+    visual.update(|_window, cx| editor.update(cx, |_, cx| cx.notify()));
+    visual.run_until_parked();
+    visual.update(|window, cx| {
+        editor.update(cx, |editor, cx| {
+            let caret = source.len();
+            editor.set_selection(caret, caret, cx);
+            // GPUI asks for the IME area straight after the composition edit,
+            // before any repaint shapes the line that changed.
+            editor.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            let marked = editor
+                .marked_text_range(window, cx)
+                .expect("a marked range");
+            let bounds = editor.last_bounds.expect("the editor was painted");
+            let rect = editor.bounds_for_range(marked, bounds, window, cx);
+            assert!(
+                rect.is_some(),
+                "the composing line has a rectangle before the next frame"
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn drawing_a_note_with_many_tables_parses_each_one_once(cx: &mut gpui::TestAppContext) {
+    let mut source = String::new();
+    for index in 0..200 {
+        source.push_str(&format!("| a{index} | b |\n| --- | --- |\n| 1 | 2 |\n\n"));
+    }
+    let (editor, visual) = cx.add_window_view(|_window, cx| {
+        let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
+        editor.load_content(source.as_str(), cx);
+        editor
+    });
+    visual.update(|_window, cx| editor.update(cx, |_, cx| cx.notify()));
+    visual.run_until_parked();
+    let parses = |visual: &gpui::VisualTestContext| {
+        editor.read_with(visual, |editor, _| {
+            editor
+                .widgets
+                .iter()
+                .map(|widget| widget.parses())
+                .sum::<usize>()
+        })
+    };
+    let first = parses(&visual);
+    assert_eq!(
+        editor.read_with(&*visual, |editor, _| editor.widgets.len()),
+        200,
+        "every table is a widget"
+    );
+    assert!(first > 0, "the first frame parsed the tables");
+    // Another frame draws the same tables again.
+    visual.update(|_window, cx| editor.update(cx, |_, cx| cx.notify()));
+    visual.run_until_parked();
+    assert_eq!(
+        parses(&visual),
+        first,
+        "a later frame parses no table again"
+    );
+}

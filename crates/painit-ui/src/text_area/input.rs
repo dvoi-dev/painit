@@ -1,6 +1,7 @@
 use super::{
-    App, Bounds, Context, EditOutcome, EntityInputHandler, FocusHandle, Focusable, Pixels, Point,
-    Range, TextArea, UTF16Selection, Window, line_origin_x, line_point, point,
+    App, Bounds, Context, EditOutcome, EditorLine, EntityInputHandler, FocusHandle, Focusable,
+    Pixels, Point, Range, Rc, TextArea, UTF16Selection, Window, content_width, line_origin_x,
+    line_point, point, px, size,
 };
 
 impl Focusable for TextArea {
@@ -97,25 +98,28 @@ impl EntityInputHandler for TextArea {
         &mut self,
         range_utf16: Range<usize>,
         bounds: Bounds<Pixels>,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let range = self.buffer.range_from_utf16(&range_utf16);
         let (start_line, start_column) = self.buffer.line_column(range.start);
         let (end_line, end_column) = self.buffer.line_column(range.end);
-        let start_layout = self.buffer.shaped_cache.get(start_line)?;
-        let end_layout = self.buffer.shaped_cache.get(end_line)?;
+        if let Some(cell) = self.table_cell_ime_bounds(start_line, bounds, window) {
+            return Some(cell);
+        }
+        let start_layout = self.ime_layout(start_line, bounds, window)?;
+        let end_layout = self.ime_layout(end_line, bounds, window)?;
         let start_row = self.row_covering(start_line)?;
         let end_row = self.row_covering(end_line)?;
         let start = start_layout.point_of_source(start_column);
         let end = end_layout.point_of_source(end_column);
         Some(Bounds::from_corners(
             point(
-                line_origin_x(start_layout, self.chrome, bounds) + start.x,
+                line_origin_x(&start_layout, self.chrome, bounds) + start.x,
                 bounds.top() + self.row_top(start_row) + start.y,
             ),
             point(
-                line_origin_x(end_layout, self.chrome, bounds) + end.x,
+                line_origin_x(&end_layout, self.chrome, bounds) + end.x,
                 bounds.top() + self.row_top(end_row) + end.y + end_layout.metrics.line_height,
             ),
         ))
@@ -150,6 +154,71 @@ impl EntityInputHandler for TextArea {
                     .floor_boundary(line_start.saturating_add(column)),
             ),
         )
+    }
+}
+
+impl TextArea {
+    /// The shaped form of `line` for an IME query.
+    ///
+    /// GPUI asks for the IME rectangle right after an edit, before the next
+    /// frame shapes the edited line, so the line is shaped here when the cache
+    /// has no current layout for it.
+    fn ime_layout(
+        &mut self,
+        line: usize,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+    ) -> Option<Rc<EditorLine>> {
+        if line >= self.buffer.line_count() {
+            return None;
+        }
+        let revealed = self.revealed_selection(window);
+        let key = self.line_key(line, revealed.as_ref());
+        let width = self.last_bounds.map_or(bounds.size.width, |bounds| {
+            content_width(bounds, self.chrome)
+        });
+        Some(self.shaped_line(line, key, width, window))
+    }
+
+    /// The rectangle an IME candidate window sits at while the caret is in an
+    /// editable table cell, in window coordinates.
+    ///
+    /// A table row draws its cells as a widget instead of shaping its source
+    /// line, so there is no shaped line to point at and the rectangle comes
+    /// from the table's own geometry.
+    fn table_cell_ime_bounds(
+        &self,
+        line: usize,
+        bounds: Bounds<Pixels>,
+        window: &Window,
+    ) -> Option<Bounds<Pixels>> {
+        let row_index = self.row_covering(line)?;
+        let row = self.rows.rows.get(row_index)?;
+        let widget_index = row.widget?;
+        let widget = self.widgets.get(widget_index)?;
+        widget.editing.as_ref()?;
+        let (cell_row, cell_column, _) = widget.active_table_cell()?;
+        let width = self.last_bounds.map_or(bounds.size.width, |bounds| {
+            content_width(bounds, self.chrome)
+        });
+        let geometry = widget.table_geometry(
+            width,
+            f32::from(self.font_size),
+            self.embed_source.as_deref(),
+            window,
+        )?;
+        let (x, y, cell_width, cell_height) = geometry.cell_text_rect(cell_row, cell_column)?;
+        let scroll_x = self
+            .layout
+            .table_scroll(widget_index)
+            .map_or(px(0.0), |handle| handle.offset().x);
+        Some(Bounds::new(
+            point(
+                bounds.left() + self.gutter_width() + x + scroll_x,
+                bounds.top() + row.top + y,
+            ),
+            size(cell_width, cell_height),
+        ))
     }
 }
 

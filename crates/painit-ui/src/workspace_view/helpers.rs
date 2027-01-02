@@ -38,12 +38,24 @@ pub(super) fn collect_text_inputs(
 
 /// Collects every note currently displayed in a preview or unfocused split pane.
 pub(super) fn collect_preview_notes(workspace: &Workspace, out: &mut Vec<NoteId>) {
+    collect_preview_notes_for(workspace, false, out);
+}
+
+/// Like [`collect_preview_notes`], and with `stacked_tabs` every tab of every
+/// pane is shown, so every one of them needs a parsed preview.
+pub(super) fn collect_preview_notes_for(
+    workspace: &Workspace,
+    stacked_tabs: bool,
+    out: &mut Vec<NoteId>,
+) {
     let focused_pane = workspace.focused_pane_id();
     let mut stack = vec![workspace.root()];
     while let Some(node) = stack.pop() {
         match node {
             PaneNode::Leaf(pane) => {
-                if let Some(tab) = pane.active_tab()
+                if stacked_tabs {
+                    out.extend(pane.tabs().iter().map(|tab| tab.note().clone()));
+                } else if let Some(tab) = pane.active_tab()
                     && (pane.id() != focused_pane || tab.view() == ViewMode::Preview)
                 {
                     out.push(tab.note().clone());

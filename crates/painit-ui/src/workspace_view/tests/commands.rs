@@ -974,3 +974,64 @@ fn registered_command_ids_map_to_workspace_commands() {
     }
     assert!(core_command_for("unimplemented:command").is_none());
 }
+
+#[gpui::test]
+fn an_accepted_link_suggestion_in_a_table_cell_keeps_the_row_whole(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::WorkspaceView;
+
+    let source = "| Task | Owner |\n| --- | --- |\n| [[Al | me |\n";
+    let (memory, mut session) = session_with(
+        &[
+            ("Scratch.md", source),
+            (
+                "Alpha.md",
+                "---\naliases:\n  - Alpha Alias\n---\n\n# Alpha\n",
+            ),
+        ],
+        VaultSettings::default(),
+    );
+    let scratch = NoteId::new("Scratch.md").expect("scratch");
+    let _tab = session.open_note(scratch.clone()).expect("open scratch");
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.loaded_note = Some(scratch.clone());
+        view.editor.update(cx, |editor, cx| {
+            editor.set_content(source.to_owned(), cx);
+            let caret = source.find("[[Al").expect("trigger") + "[[Al".len();
+            editor.set_selection(caret, caret, cx);
+        });
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.refresh_suggestions(cx);
+    });
+    let alias_row = view.read_with(cx, |view, _| {
+        (0..)
+            .take_while(|index| view.suggest_popover.row(*index).is_some())
+            .find(|index| {
+                view.suggest_popover
+                    .row(*index)
+                    .is_some_and(|row| matches!(row.item, painit_core::suggest::Item::Alias { .. }))
+            })
+            .expect("an alias row")
+    });
+    view.update(cx, |view, cx| {
+        view.accept_suggestion_at(alias_row, SuggestAcceptKind::Whole, cx);
+    });
+    view.read_with(cx, |view, cx| {
+        let content = view.editor.read(cx).content().to_owned();
+        assert!(
+            content.contains("[[Alpha\\|Alpha Alias]]"),
+            "the pipe must be escaped: {content:?}"
+        );
+        let at = painit_core::text::table::table_at(&content, content.find("[[").unwrap_or(0))
+            .expect("the row is still a table");
+        assert_eq!(at.table.columns(), 2, "{content:?}");
+    });
+}

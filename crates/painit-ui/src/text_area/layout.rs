@@ -31,6 +31,27 @@ pub(super) struct Shown {
     hidden: Option<usize>,
 }
 
+/// What a widget's height was measured from.
+///
+/// A table's height depends on the cell being edited: its raw source takes
+/// the place of the rendered text, so the geometry changes when the caret
+/// moves to another cell or that cell's text changes. Every other widget's
+/// height depends on the widget and the width alone.
+#[derive(Debug, Clone, PartialEq)]
+struct HeightKey {
+    width: Pixels,
+    font_size: Pixels,
+    /// The active table cell: row, column, byte range and source text.
+    cell: Option<(usize, usize, Range<usize>, String)>,
+}
+
+/// A widget height, and the inputs it was measured from.
+#[derive(Debug, Clone, PartialEq)]
+struct MeasuredHeight {
+    key: HeightKey,
+    height: Pixels,
+}
+
 /// What the current rows were built from.
 #[derive(Debug, Default)]
 pub(super) struct LayoutCache {
@@ -40,7 +61,7 @@ pub(super) struct LayoutCache {
     stale_widgets: bool,
     /// The block left out of the widgets because the caret is in it.
     pub(super) shown: Option<Shown>,
-    widget_heights: Vec<Option<Pixels>>,
+    widget_heights: Vec<Option<MeasuredHeight>>,
     /// The horizontal scroll handle of each table widget, aligned with the
     /// widgets so the editor can follow a scrolled table's offset.
     table_scrolls: Vec<Option<gpui::ScrollHandle>>,
@@ -221,9 +242,8 @@ impl TextArea {
             &|widget| {
                 widget_heights
                     .get(widget)
-                    .copied()
-                    .flatten()
-                    .unwrap_or(line_height)
+                    .and_then(Option::as_ref)
+                    .map_or(line_height, |measured| measured.height)
             },
         );
         if padding > px(0.0) {
@@ -258,20 +278,20 @@ impl TextArea {
             (block.start..=block.end).contains(&active_line)
                 && (block.kind != WidgetKind::Table || active_line == block.start + 1)
         });
-        // The last frame's table caret changed that table's height.
-        for (widget, height) in self.widgets.iter_mut().zip(&mut self.layout.widget_heights) {
-            if widget.editing.take().is_some() {
-                *height = None;
-            }
+        // The last frame's table caret is rebuilt from this frame's cursor,
+        // and the height it measured stays: a table whose active cell did not
+        // change measures the same at the same width.
+        for widget in &mut self.widgets {
+            widget.editing = None;
         }
         let changed = self.layout.shown != Some(Shown { hidden });
         if changed {
             // A block that kept its source keeps its height.
-            let known: HashMap<*const u8, Option<Pixels>> = self
+            let known: HashMap<*const u8, Option<MeasuredHeight>> = self
                 .widgets
                 .iter()
                 .zip(&self.layout.widget_heights)
-                .map(|(widget, height)| (Rc::as_ptr(&widget.source).cast::<u8>(), *height))
+                .map(|(widget, height)| (Rc::as_ptr(&widget.source).cast::<u8>(), height.clone()))
                 .collect();
             // A table that stays at the same line keeps its scroll offset.
             let known_scrolls: HashMap<usize, gpui::ScrollHandle> = self
@@ -293,7 +313,7 @@ impl TextArea {
                 .map(|widget| {
                     known
                         .get(&Rc::as_ptr(&widget.source).cast::<u8>())
-                        .copied()
+                        .cloned()
                         .flatten()
                 })
                 .collect();
@@ -337,7 +357,7 @@ impl TextArea {
     fn place_table_caret(&mut self, window: &Window) {
         let cursor = self.buffer.cursor();
         let cursor_line = self.buffer.line_column(cursor).0;
-        let Some((index, widget)) = self.widgets.iter_mut().enumerate().find(|(_, widget)| {
+        let Some(widget) = self.widgets.iter_mut().find(|widget| {
             widget.kind == WidgetKind::Table && (widget.start..=widget.end).contains(&cursor_line)
         }) else {
             return;
@@ -385,9 +405,6 @@ impl TextArea {
             cell_selection,
             focused: self.focus_handle.is_focused(window),
         });
-        if let Some(height) = self.layout.widget_heights.get_mut(index) {
-            *height = None;
-        }
     }
 
     /// Updates the heights of the `lines` no widget covers, and returns
@@ -469,15 +486,28 @@ impl TextArea {
 
     /// Works out the widget heights that are not known, and returns whether
     /// any changed. Embeds and diagrams load in the background, so theirs are
-    /// asked for every frame.
+    /// asked for every frame; a table is measured again only when its width
+    /// or the cell being edited changes, since a table's geometry shapes
+    /// every word of every cell.
     fn measure_widgets(&mut self, width: Pixels, window: &Window) -> bool {
         let width = width.max(px(1.0));
         let mut changed = false;
         for (widget, slot) in self.widgets.iter().zip(&mut self.layout.widget_heights) {
             let loads = matches!(widget.kind, WidgetKind::Media | WidgetKind::Mermaid);
-            if (slot.is_some() && !loads)
-                || self.visible_lines.binary_search(&widget.start).is_err()
-            {
+            if self.visible_lines.binary_search(&widget.start).is_err() {
+                continue;
+            }
+            let key = HeightKey {
+                width,
+                font_size: self.font_size,
+                cell: widget.active_table_cell().and_then(|(row, column, range)| {
+                    widget
+                        .source
+                        .get(range.clone())
+                        .map(|text| (row, column, range, text.to_owned()))
+                }),
+            };
+            if !loads && slot.as_ref().is_some_and(|measured| measured.key == key) {
                 continue;
             }
             let height = widget.height(
@@ -488,8 +518,17 @@ impl TextArea {
                 self.embed_source.as_deref(),
                 window,
             );
-            changed |= *slot != Some(height);
-            *slot = Some(height);
+            let known = slot.as_ref().map(|measured| measured.height);
+            if known.is_some_and(|known| known == height) {
+                // Same height for another reason: keep the record but do not
+                // place the rows again.
+                if let Some(measured) = slot {
+                    measured.key = key;
+                }
+                continue;
+            }
+            changed = true;
+            *slot = Some(MeasuredHeight { key, height });
         }
         changed
     }

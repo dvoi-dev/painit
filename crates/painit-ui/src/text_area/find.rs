@@ -220,6 +220,25 @@ impl TextArea {
         self.replace_range(range, text, cx);
     }
 
+    /// Replaces an explicit byte range programmatically, keeping the text in
+    /// its table cell when the range sits in one.
+    ///
+    /// `caret` is an offset within `text`; the returned offset is where it
+    /// lands in the text actually written, which moves right by one byte for
+    /// every pipe escaped. Use this for link and suggestion inserts, which
+    /// carry a `|` between a path and its display text.
+    pub fn insert_into_text(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        caret: usize,
+        cx: &mut Context<Self>,
+    ) -> usize {
+        let (written, caret) = escaped_for_cells(self.buffer.content(), range.start, text, caret);
+        self.replace_range(range, &written, cx);
+        caret
+    }
+
     /// Selects an explicit byte range.
     pub fn set_selection(&mut self, start: usize, end: usize, cx: &mut Context<Self>) {
         self.clear_table_selection();
@@ -231,4 +250,29 @@ impl TextArea {
         self.buffer.reveal = RevealRequest::EnsureCaretVisible;
         cx.notify();
     }
+}
+
+/// Returns `text` as writing it at `offset` in `content` must write it: a
+/// pipe becomes `\|` inside a table cell, so the row keeps its columns, and
+/// everything elsewhere is unchanged.
+///
+/// The second value is where `caret`, an offset within `text`, lands in the
+/// text returned.
+#[must_use]
+pub(crate) fn escaped_for_cells(
+    content: &str,
+    offset: usize,
+    text: &str,
+    caret: usize,
+) -> (String, usize) {
+    if !painit_core::text::table::in_cell(content, offset) {
+        return (text.to_owned(), caret.min(text.len()));
+    }
+    // A backslash already before the caret escapes the pipe being written.
+    let before = content.get(..offset).unwrap_or_default();
+    let escaped = painit_core::text::table::cell_text_after(text, before);
+    let caret = text.get(..caret).map_or(escaped.len(), |prefix| {
+        painit_core::text::table::cell_text_after(prefix, before).len()
+    });
+    (escaped, caret)
 }

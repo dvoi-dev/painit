@@ -58,6 +58,7 @@ mod table_selection;
 mod tests;
 
 use element::{content_width, line_origin_x, line_point};
+pub(crate) use find::escaped_for_cells;
 use input::{VimClipboard, vim_key};
 
 actions!(
@@ -536,6 +537,8 @@ pub struct TextArea {
     indent: String,
     font: Font,
     last_bounds: Option<Bounds<Pixels>>,
+    /// The scroll offset [`Self::last_bounds`] was painted at.
+    painted_scroll: Point<Pixels>,
     is_selecting: bool,
     /// The rectangular block of cells selected in a Live Preview table.
     table_selection: Option<table_selection::TableCellSelection>,
@@ -648,6 +651,7 @@ impl TextArea {
             indent: "    ".to_owned(),
             font: gpui::font(crate::fonts::UI_FONT),
             last_bounds: None,
+            painted_scroll: point(px(0.0), px(0.0)),
             is_selecting: false,
             table_selection: None,
             table_drag: None,
@@ -1267,6 +1271,15 @@ impl TextArea {
         BaseMetrics {
             font_size: self.font_size,
             line_height: self.line_height,
+        }
+    }
+
+    /// The width the line-number gutter takes, zero when it is off.
+    fn gutter_width(&self) -> Pixels {
+        if self.chrome.line_numbers && !self.chrome.right_to_left {
+            px(editor_preview::GUTTER_WIDTH)
+        } else {
+            px(0.0)
         }
     }
 

@@ -1210,3 +1210,101 @@ fn mention_link_rewrites_the_unlinked_mention_in_the_active_note(cx: &mut gpui::
         assert_eq!(content, "# Alpha\n\nSee [[Beta]] here.\n");
     });
 }
+
+#[gpui::test]
+fn mention_link_escapes_its_pipe_inside_a_table_cell(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::WorkspaceView;
+
+    let source = "| Task | Owner |\n| --- | --- |\n| plan | me |\n";
+    let (memory, mut session) = session_with(
+        &[("alpha.md", source), ("Plan.md", "# Plan\n")],
+        VaultSettings::default(),
+    );
+    let alpha = NoteId::new("alpha.md").expect("alpha");
+    let plan = NoteId::new("Plan.md").expect("plan");
+    let _tab = session.open_note(alpha.clone()).expect("open alpha");
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.loaded_note = Some(alpha.clone());
+        view.editor.update(cx, |editor, cx| {
+            editor.set_content(source.to_owned(), cx);
+        });
+        view
+    });
+    let start = source.find("plan").expect("plan mention");
+    view.update(cx, |view, cx| {
+        view.link_mention(
+            alpha.clone(),
+            plan.clone(),
+            start..start + "plan".len(),
+            "plan".to_owned(),
+            cx,
+        );
+    });
+    view.read_with(cx, |view, cx| {
+        let content = view.editor.read(cx).content().to_owned();
+        assert_eq!(
+            content,
+            "| Task | Owner |\n| --- | --- |\n| [[Plan\\|plan]] | me |\n"
+        );
+        let at = painit_core::text::table::table_at(&content, content.find("[[").unwrap_or(0))
+            .expect("the row is still a table");
+        assert_eq!(at.table.columns(), 2);
+    });
+}
+
+#[gpui::test]
+fn mention_link_escapes_the_pipe_it_writes_to_another_note(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings};
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::WorkspaceView;
+
+    let source = "| Task | Owner |\n| --- | --- |\n| plan | me |\n";
+    let (memory, mut session) = session_with(
+        &[
+            ("alpha.md", source),
+            ("Beta.md", "# Beta\n"),
+            ("Plan.md", "# Plan\n"),
+        ],
+        VaultSettings::default(),
+    );
+    let alpha = NoteId::new("alpha.md").expect("alpha");
+    let beta = NoteId::new("Beta.md").expect("beta");
+    let plan = NoteId::new("Plan.md").expect("plan");
+    let _tab = session.open_note(beta.clone()).expect("open beta");
+    let backend: std::sync::Arc<dyn UiBackend> = memory;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.loaded_note = Some(beta.clone());
+        view
+    });
+    let start = source.find("plan").expect("plan mention");
+    view.update(cx, |view, cx| {
+        view.link_mention(
+            alpha.clone(),
+            plan.clone(),
+            start..start + "plan".len(),
+            "plan".to_owned(),
+            cx,
+        );
+    });
+    let written = view.read_with(cx, |view, _| {
+        view.session
+            .note_content(&alpha)
+            .map(str::to_owned)
+            .unwrap_or_default()
+    });
+    assert_eq!(
+        written,
+        "| Task | Owner |\n| --- | --- |\n| [[Plan\\|plan]] | me |\n"
+    );
+}
