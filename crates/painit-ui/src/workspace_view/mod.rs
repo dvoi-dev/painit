@@ -187,10 +187,10 @@ use pane_cache::{
     BacklinkCacheKey, BacklinkGroupsKey, BacklinkTimes, CachedCommandAvailability,
     CachedMarkdownTransform, CachedPreview, CalendarCacheKey, DocBacklinkCache,
     DocBacklinkCacheKey, FileTreeCacheKey, FileTreeRow, FootnoteCacheKey, IndexCacheKey,
-    MarkdownTransformCache, MarkdownTransformKey, MentionCache, MentionCacheKey, PaletteCache,
-    PaletteCacheKey, PaneDocument, PanelState, PluginCommandAvailability,
-    PluginCommandAvailabilityKey, SearchCacheKey, SidebarCache, SidebarJobSnapshot,
-    StatusStatistics,
+    MarkdownTransformCache, MarkdownTransformKey, MarkdownTransformLookup, MentionCache,
+    MentionCacheKey, PaletteCache, PaletteCacheKey, PaneDocument, PanelState,
+    PluginCommandAvailability, PluginCommandAvailabilityKey, SearchCacheKey, SidebarCache,
+    SidebarJobSnapshot, StatusStatistics,
 };
 use pane_options::{BacklinkPaneState, DocBacklinkState};
 use preview_embeds::PreviewEmbedResolver;
@@ -867,6 +867,8 @@ pub struct WorkspaceView {
     preview_cache: HashMap<NoteId, CachedPreview>,
     /// Plugin-transformed Markdown computed off the UI thread.
     markdown_transforms: MarkdownTransformCache,
+    /// A task box click waiting for the transform its preview line came from.
+    pending_task_toggle: Option<PendingTaskToggle>,
     palette_cache: PaletteCache,
     sidebar_cache: SidebarCache,
     search_debounce_task: Option<Task<()>>,
@@ -1037,6 +1039,22 @@ struct SecondaryWindow {
     maximized: bool,
     /// Whether the window stays above other windows.
     always_on_top: bool,
+}
+
+/// Where a task box click came from, so a deferred toggle applies to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskToggleTarget {
+    Active,
+    Preview,
+    Window(u64),
+}
+
+/// A task click waiting for the plugin-transformed Markdown of its preview.
+#[derive(Debug, Clone)]
+struct PendingTaskToggle {
+    key: MarkdownTransformKey,
+    line: usize,
+    target: TaskToggleTarget,
 }
 
 /// The `app.json` editor options applied to the shared note editor.
@@ -1531,6 +1549,7 @@ impl WorkspaceView {
             note_histories: HashMap::new(),
             preview_cache: HashMap::new(),
             markdown_transforms: MarkdownTransformCache::default(),
+            pending_task_toggle: None,
             palette_cache: PaletteCache::default(),
             sidebar_cache: SidebarCache::default(),
             search_debounce_task: None,

@@ -448,29 +448,79 @@ impl WorkspaceView {
             .and_then(|window| window.workspace.focused_tab())
             .map(|tab| tab.note().clone())
             .ok_or_else(|| "No note is open in this window".to_owned())?;
+        self.window_toggle_task_for_note(key, &note, line, cx)
+    }
+
+    pub(super) fn window_toggle_task_for_note(
+        &mut self,
+        key: u64,
+        note: &NoteId,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let content = self
             .session
-            .note_content(&note)
-            .or_else(|| self.session.saved_content(&note))
+            .note_content(note)
+            .or_else(|| self.session.saved_content(note))
             .map(ToOwned::to_owned)
             .ok_or_else(|| "The note has no open draft".to_owned())?;
-        let transformed = self.transformed_markdown_for_note(&content, &note);
-        let source_line = super::note_actions::task_source_line(&content, &transformed, line)
+        let Some(lookup) = self.cached_or_request_markdown_transform(note, &content, cx) else {
+            return Err(format!("The task on line {line} is not in the note"));
+        };
+        let Some(transformed) = lookup.transformed else {
+            return self.defer_task_toggle(
+                lookup.key,
+                line,
+                TaskToggleTarget::Window(key),
+                "Waiting for the preview transform".to_owned(),
+                cx,
+            );
+        };
+        self.flip_window_task_line(key, note, &content, transformed.as_str(), line, cx)
+    }
+
+    pub(super) fn flip_window_task_line(
+        &mut self,
+        key: u64,
+        note: &NoteId,
+        content: &str,
+        transformed: &str,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let source_line = super::note_actions::task_source_line(content, transformed, line)
             .ok_or_else(|| format!("The task on line {line} is not in the note"))?;
-        let updated = with_toggled_task(&content, source_line)
+        let updated = with_toggled_task(content, source_line)
             .ok_or_else(|| format!("No task on line {source_line}"))?;
-        let modified = self.session.set_note_content(&note, updated);
-        self.mark_window_tabs_dirty(&note, DirtyFlag::from(modified));
-        if self.loaded_note.as_ref() == Some(&note)
-            && let Some(content) = self.session.note_content(&note).map(ToOwned::to_owned)
+        let modified = self.session.set_note_content(note, updated);
+        self.mark_window_tabs_dirty(note, DirtyFlag::from(modified));
+        if self.loaded_note.as_ref() == Some(note)
+            && let Some(content) = self.session.note_content(note).map(ToOwned::to_owned)
         {
             self.sync_loaded_editor_content(&content, cx);
         }
-        match self.window_save_note(key, &note, cx) {
+        match self.window_save_note(key, note, cx) {
             PopoutSaveOutcome::Saved => Ok(()),
             PopoutSaveOutcome::Conflict(message) | PopoutSaveOutcome::Error(message) => {
                 Err(message)
             }
+        }
+    }
+
+    /// Shows `message` in a secondary window's status line when it is open.
+    pub(super) fn set_window_task_status(
+        &mut self,
+        key: u64,
+        message: String,
+        cx: &mut Context<Self>,
+    ) {
+        let handle = self
+            .workspace_windows
+            .iter()
+            .find(|window| window.key == key)
+            .and_then(|window| window.handle);
+        if let Some(handle) = handle {
+            let _ = handle.update(cx, |view, _window, cx| view.set_status(message, cx));
         }
     }
 

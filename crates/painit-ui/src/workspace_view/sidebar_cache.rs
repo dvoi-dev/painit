@@ -988,12 +988,20 @@ impl WorkspaceView {
     pub(super) fn refresh_preview_cache(&mut self, cx: &mut Context<Self>) {
         self.preview_cache
             .retain(|note, _| self.session.note_revision(note) != 0);
-        self.markdown_transforms
-            .entries
-            .retain(|note, _| self.session.note_revision(note) != 0);
-        self.markdown_transforms
-            .pending
-            .retain(|note, _| self.session.note_revision(note) != 0);
+        self.markdown_transforms.entries.retain(|note, _| {
+            self.session.note_revision(note) != 0
+                || self
+                    .session
+                    .index()
+                    .is_some_and(|index| index.contains(note))
+        });
+        self.markdown_transforms.pending.retain(|note, _| {
+            self.session.note_revision(note) != 0
+                || self
+                    .session
+                    .index()
+                    .is_some_and(|index| index.contains(note))
+        });
         let mut visible_notes = Vec::new();
         collect_preview_notes_for(
             self.session.workspace(),
@@ -1014,12 +1022,8 @@ impl WorkspaceView {
                 .session
                 .note_path(&note)
                 .map(|path| path.as_str().to_owned());
-            let transform_key = MarkdownTransformKey {
-                vault_epoch,
-                plugin_generation: plugins,
-                note: note.clone(),
-                revision,
-                source_path: source_path.clone(),
+            let Some(transform_key) = self.markdown_transform_key(&note, None) else {
+                continue;
             };
             let transformed = self
                 .markdown_transforms
@@ -1105,30 +1109,90 @@ impl WorkspaceView {
                 this.markdown_transforms.entries.insert(
                     key.note.clone(),
                     CachedMarkdownTransform {
-                        key,
+                        key: key.clone(),
                         transformed: Arc::new(transformed),
                     },
                 );
                 this.refresh_preview_cache(cx);
+                this.refresh_page_preview(cx);
+                this.invalidate_workspace_window_previews(&key.note, cx);
+                this.apply_pending_task_toggle(&key, cx);
                 cx.notify();
             });
         })
         .detach();
     }
 
-    /// Applies enabled Wasm Markdown transforms to `source`, falling back to
-    /// the original text when a plugin fails.
-    pub(crate) fn transformed_markdown(&self, source: &str, source_path: Option<&str>) -> String {
-        transform_markdown_with(self.backend.as_ref(), source, source_path)
+    /// Identifies the transform for `note` at its current content and plugin
+    /// catalog state. Notes without a draft are identified by content digest.
+    pub(super) fn markdown_transform_key(
+        &self,
+        note: &NoteId,
+        source: Option<&str>,
+    ) -> Option<MarkdownTransformKey> {
+        let cache_key = self.session.cache_key();
+        let revision = self.session.note_revision(note);
+        let content_digest = if revision == 0 {
+            let source = source?;
+            Some(*painit_core::ContentDigest::of(source.as_bytes()).as_bytes())
+        } else {
+            None
+        };
+        Some(MarkdownTransformKey {
+            vault_epoch: cache_key.vault_epoch,
+            plugin_generation: cache_key.plugin_generation,
+            note: note.clone(),
+            revision,
+            content_digest,
+            source_path: self
+                .session
+                .note_path(note)
+                .map(|path| path.as_str().to_owned()),
+        })
     }
 
-    /// Applies Markdown transforms and code block renderers for `note`.
-    pub(crate) fn transformed_markdown_for_note(&self, source: &str, note: &NoteId) -> String {
-        let path = self
-            .session
-            .note_path(note)
-            .map(|path| path.as_str().to_owned());
-        self.transformed_markdown(source, path.as_deref())
+    /// Returns the cached transform for `note` when it matches its current
+    /// content and plugin catalog, and otherwise starts a background job.
+    pub(crate) fn cached_or_request_markdown_transform(
+        &mut self,
+        note: &NoteId,
+        source: &str,
+        cx: &mut Context<Self>,
+    ) -> Option<MarkdownTransformLookup> {
+        let key = self.markdown_transform_key(note, Some(source))?;
+        if let Some(cached) = self
+            .markdown_transforms
+            .entries
+            .get(note)
+            .filter(|cached| cached.key == key)
+        {
+            return Some(MarkdownTransformLookup {
+                key,
+                transformed: Some(Arc::clone(&cached.transformed)),
+            });
+        }
+        if self.markdown_transforms.pending.get(note) != Some(&key) {
+            let source_path = key.source_path.clone();
+            self.spawn_markdown_transform(key.clone(), source.to_owned(), source_path, cx);
+        }
+        Some(MarkdownTransformLookup {
+            key,
+            transformed: None,
+        })
+    }
+
+    /// Clears secondary-window preview parses that used a replaced transform.
+    fn invalidate_workspace_window_previews(&mut self, note: &NoteId, cx: &mut Context<Self>) {
+        let handles: Vec<_> = self
+            .workspace_windows
+            .iter()
+            .filter_map(|window| window.handle)
+            .collect();
+        for handle in handles {
+            let _ = handle.update(cx, |view, _window, cx| {
+                view.forget_preview_note(note, cx);
+            });
+        }
     }
 
     /// The value of a switch in Settings.
@@ -1151,8 +1215,9 @@ impl WorkspaceView {
 }
 
 /// Applies enabled Wasm Markdown transforms and code block renderers to
-/// `source`, falling back to the previous text when a plugin fails.
-pub(super) fn transform_markdown_with(
+/// `source`, falling back to the previous text when a plugin fails. Runs in
+/// background tasks, never on the UI thread.
+fn transform_markdown_with(
     backend: &dyn UiBackend,
     source: &str,
     source_path: Option<&str>,

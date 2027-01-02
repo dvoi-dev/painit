@@ -259,6 +259,10 @@ fn a_task_written_by_a_plugin_transform_is_not_toggled(cx: &mut TestAppContext) 
 
     // A task list the transform invented has no line in the note.
     memory.set_markdown_transform(Some("\n- [ ] ghost\n- [ ] b\n"));
+    view.update(cx, |view, _| {
+        view.session
+            .apply_plugin_catalog(crate::backend::PluginCatalog::default());
+    });
     follow(&view, cx, "painit:task-toggle:2");
     assert_eq!(
         on_disk(&backend, "a.md"),
@@ -271,5 +275,33 @@ fn a_task_written_by_a_plugin_transform_is_not_toggled(cx: &mut TestAppContext) 
             "the refused toggle is reported: {}",
             view.status
         );
+    });
+}
+
+#[gpui::test]
+fn a_task_toggle_waits_for_the_preview_transform(cx: &mut TestAppContext) {
+    let (view, memory) = super::save_tests::setup_memory(cx, &[("a.md", "- [ ] a\n- [ ] b\n")]);
+    memory.set_markdown_transform(Some("\n- [ ] a\n- [ ] b\n"));
+    view.update(cx, |view, cx| {
+        view.open_link("painit:task-toggle:2".to_owned(), cx);
+    });
+    let backend: std::sync::Arc<dyn crate::backend::UiBackend> = memory;
+    assert_eq!(
+        on_disk(&backend, "a.md"),
+        "- [ ] a\n- [ ] b\n",
+        "the raw line under the click must not be toggled while the transform runs"
+    );
+    view.read_with(cx, |view, _| {
+        assert!(view.pending_task_toggle.is_some());
+        assert!(
+            view.status.contains("Waiting for the preview transform"),
+            "{}",
+            view.status
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(on_disk(&backend, "a.md"), "- [x] a\n- [ ] b\n");
+    view.read_with(cx, |view, _| {
+        assert!(view.pending_task_toggle.is_none());
     });
 }

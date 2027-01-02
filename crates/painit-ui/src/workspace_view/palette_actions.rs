@@ -7,6 +7,7 @@ enum CommandAvailabilitySource<'a> {
     /// The background check is still running; keep plugin commands visible.
     Pending,
     /// Callers without a context, such as tests, ask the backend directly.
+    #[cfg(test)]
     Synchronous,
 }
 
@@ -83,6 +84,7 @@ impl WorkspaceView {
         &self.palette_cache.entries
     }
 
+    #[cfg(test)]
     pub(super) fn build_palette_entries(
         &self,
         mode: PaletteMode,
@@ -160,6 +162,7 @@ impl WorkspaceView {
                         })
                     })
                     .collect();
+                #[cfg(test)]
                 let active_path = self
                     .session
                     .active_note()
@@ -180,6 +183,7 @@ impl WorkspaceView {
                                 .copied()
                                 .unwrap_or(true),
                             CommandAvailabilitySource::Pending => true,
+                            #[cfg(test)]
                             CommandAvailabilitySource::Synchronous => self
                                 .backend
                                 .check_plugin_command(

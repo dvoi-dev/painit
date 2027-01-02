@@ -1,10 +1,12 @@
+use std::sync::Arc;
+
 use super::autosave::SaveTrigger;
 use super::{
     App, AppToggle, ClosedTabKind, ConflictKind, ConflictNotice, ConflictResolution, Context,
-    EditorSyncMode, FocusTarget, NoteId, NotePath, OpenTarget, Overlay, PaneId, SaveMode,
-    SaveOutcome, Tab, TabId, TextArea, UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note,
-    is_update_notes_note, remap_folder_entry, remap_folder_note_id, remap_note_map,
-    with_toggled_task,
+    EditorSyncMode, FocusTarget, MarkdownTransformKey, NoteId, NotePath, OpenTarget, Overlay,
+    PaneId, PendingTaskToggle, SaveMode, SaveOutcome, Tab, TabId, TaskToggleTarget, TextArea,
+    UnsavedAction, ViewMode, WorkspaceView, is_graph_view_note, is_update_notes_note,
+    remap_folder_entry, remap_folder_note_id, remap_note_map, with_toggled_task,
 };
 use crate::text_area::UpdateScope;
 use crate::workspace_window::PopoutSaveOutcome;
@@ -1228,8 +1230,37 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let source_line = self.preview_task_line(&note, &content, line);
-        let toggled = source_line.and_then(|source_line| with_toggled_task(&content, source_line));
+        let Some(lookup) = self.cached_or_request_markdown_transform(&note, &content, cx) else {
+            self.status = format!("The task on line {line} is not in the note");
+            cx.notify();
+            return;
+        };
+        let Some(transformed) = lookup.transformed else {
+            if let Err(message) = self.defer_task_toggle(
+                lookup.key,
+                line,
+                TaskToggleTarget::Active,
+                "Waiting for the preview transform".to_owned(),
+                cx,
+            ) {
+                self.status = message;
+                cx.notify();
+            }
+            return;
+        };
+        self.flip_active_task_line(&note, &content, transformed.as_str(), line, cx);
+    }
+
+    fn flip_active_task_line(
+        &mut self,
+        note: &NoteId,
+        content: &str,
+        transformed: &str,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let source_line = task_source_line(content, transformed, line);
+        let toggled = source_line.and_then(|source_line| with_toggled_task(content, source_line));
         let Some(updated) = toggled else {
             self.status = if source_line.is_none() {
                 format!("The task on line {line} is not in the note")
@@ -1239,7 +1270,7 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let _modified = self.session.set_note_content(&note, updated);
+        let _modified = self.session.set_note_content(note, updated);
         self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
         self.save_active(cx);
     }
@@ -1258,17 +1289,142 @@ impl WorkspaceView {
             .note_content(note)
             .map(ToOwned::to_owned)
             .ok_or_else(|| format!("No task on line {line} of {}", note.as_str()))?;
-        let source_line = self
-            .preview_task_line(note, &content, line)
+        let Some(lookup) = self.cached_or_request_markdown_transform(note, &content, cx) else {
+            return Err(format!("No task on line {line} of {}", note.as_str()));
+        };
+        let Some(transformed) = lookup.transformed else {
+            return self.defer_task_toggle(
+                lookup.key,
+                line,
+                TaskToggleTarget::Preview,
+                "Waiting for the preview transform".to_owned(),
+                cx,
+            );
+        };
+        self.flip_preview_task_line(note, &content, transformed.as_str(), line, cx)
+    }
+
+    fn flip_preview_task_line(
+        &mut self,
+        note: &NoteId,
+        content: &str,
+        transformed: &str,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let source_line = task_source_line(content, transformed, line)
             .ok_or_else(|| format!("No task on line {line} of {}", note.as_str()))?;
         self.flip_task_in_note(note, source_line, cx)
     }
 
-    /// The line of `note`'s own text that the reading view's task on `line`
-    /// refers to.
-    fn preview_task_line(&self, note: &NoteId, content: &str, line: usize) -> Option<usize> {
-        let transformed = self.transformed_markdown_for_note(content, note);
-        task_source_line(content, &transformed, line)
+    /// Remembers a task click until the transform of the preview it came from
+    /// finishes, refusing to map its line against untransformed text.
+    pub(super) fn defer_task_toggle(
+        &mut self,
+        key: MarkdownTransformKey,
+        line: usize,
+        target: TaskToggleTarget,
+        message: String,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.pending_task_toggle.is_some() {
+            let message = "Wait for the preview transform to finish".to_owned();
+            self.status = message.clone();
+            cx.notify();
+            return Err(message);
+        }
+        self.pending_task_toggle = Some(PendingTaskToggle { key, line, target });
+        self.status = message.clone();
+        cx.notify();
+        Err(message)
+    }
+
+    /// Applies a deferred task click once the transform it waited for is cached.
+    pub(super) fn apply_pending_task_toggle(
+        &mut self,
+        completed: &MarkdownTransformKey,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pending) = self.pending_task_toggle.clone() else {
+            return;
+        };
+        if completed.note != pending.key.note {
+            return;
+        }
+        let note = pending.key.note.clone();
+        let content = self
+            .session
+            .note_content(&note)
+            .or_else(|| self.session.saved_content(&note))
+            .map(ToOwned::to_owned);
+        let current_key = content
+            .as_deref()
+            .and_then(|content| self.markdown_transform_key(&note, Some(content)));
+        if current_key.as_ref() != Some(&pending.key) {
+            self.pending_task_toggle = None;
+            let message = "The preview changed; click the task again".to_owned();
+            if let TaskToggleTarget::Window(key) = pending.target {
+                self.set_window_task_status(key, message.clone(), cx);
+            }
+            self.status = message;
+            cx.notify();
+            return;
+        }
+        let transformed = self
+            .markdown_transforms
+            .entries
+            .get(&pending.key.note)
+            .filter(|cached| cached.key == pending.key)
+            .map(|cached| Arc::clone(&cached.transformed));
+        let Some(transformed) = transformed else {
+            return;
+        };
+        self.pending_task_toggle = None;
+        let Some(content) = content else {
+            return;
+        };
+        match pending.target {
+            TaskToggleTarget::Active => {
+                if self.session.active_note() != Some(&note) {
+                    self.status = "The preview changed; click the task again".to_owned();
+                    cx.notify();
+                    return;
+                }
+                self.flip_active_task_line(&note, &content, transformed.as_str(), pending.line, cx);
+            }
+            TaskToggleTarget::Preview => {
+                if let Err(message) = self.flip_preview_task_line(
+                    &note,
+                    &content,
+                    transformed.as_str(),
+                    pending.line,
+                    cx,
+                ) {
+                    self.status = message;
+                    cx.notify();
+                }
+            }
+            TaskToggleTarget::Window(key) => {
+                match self.flip_window_task_line(
+                    key,
+                    &note,
+                    &content,
+                    transformed.as_str(),
+                    pending.line,
+                    cx,
+                ) {
+                    Ok(()) => {
+                        let status = self.status.clone();
+                        self.set_window_task_status(key, status, cx);
+                    }
+                    Err(message) => {
+                        self.set_window_task_status(key, message.clone(), cx);
+                        self.status = message;
+                        cx.notify();
+                    }
+                }
+            }
+        }
     }
 
     /// Flips a task shown through an embed, in the note that holds it.

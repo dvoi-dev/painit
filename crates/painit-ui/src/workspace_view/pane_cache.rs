@@ -288,11 +288,13 @@ pub(super) struct CachedPreview {
 
 /// Inputs that decide one note's Wasm-transformed Markdown.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct MarkdownTransformKey {
+pub(crate) struct MarkdownTransformKey {
     pub(super) vault_epoch: u64,
     pub(super) plugin_generation: u64,
     pub(super) note: NoteId,
     pub(super) revision: u64,
+    /// Content digest for notes without a draft, which have no revision.
+    pub(super) content_digest: Option<[u8; 32]>,
     pub(super) source_path: Option<String>,
 }
 
@@ -301,6 +303,13 @@ pub(super) struct MarkdownTransformKey {
 pub(super) struct CachedMarkdownTransform {
     pub(super) key: MarkdownTransformKey,
     pub(super) transformed: Arc<String>,
+}
+
+/// The transform key a preview was parsed with and its text once ready.
+#[derive(Debug, Clone)]
+pub(crate) struct MarkdownTransformLookup {
+    pub(super) key: MarkdownTransformKey,
+    pub(crate) transformed: Option<Arc<String>>,
 }
 
 /// Cached Markdown transforms and the jobs still computing them.

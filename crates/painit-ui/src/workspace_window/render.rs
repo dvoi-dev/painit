@@ -15,25 +15,37 @@ impl WorkspaceWindowView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let digest = ContentDigest::of(content.as_bytes());
+        let lookup = self
+            .workspace
+            .update(cx, |workspace, cx| {
+                workspace.cached_or_request_markdown_transform(note, content, cx)
+            })
+            .ok()
+            .flatten();
+        let has_transform = lookup
+            .as_ref()
+            .is_some_and(|lookup| lookup.transformed.is_some());
         let cached = self
             .preview_cache
             .borrow()
-            .parsed(pane, note, digest)
+            .parsed_matching(pane, note, digest, Some(has_transform))
             .is_some();
         if !cached {
-            let transformed = self
-                .workspace
-                .read_with(cx, |workspace, _| {
-                    workspace.transformed_markdown_for_note(content, note)
-                })
-                .unwrap_or_else(|_| content.to_owned());
-            let parsed = parse_note(&transformed, self.options.reading);
-            self.preview_cache
-                .borrow_mut()
-                .store(pane, note.clone(), digest, parsed);
+            let source = lookup
+                .as_ref()
+                .and_then(|lookup| lookup.transformed.as_deref())
+                .map_or(content, |text| text.as_str());
+            let parsed = parse_note(source, self.options.reading);
+            self.preview_cache.borrow_mut().store_matching(
+                pane,
+                note.clone(),
+                digest,
+                parsed,
+                has_transform,
+            );
         }
         let cache = self.preview_cache.borrow();
-        let Some(parsed) = cache.parsed(pane, note, digest) else {
+        let Some(parsed) = cache.parsed_matching(pane, note, digest, Some(has_transform)) else {
             return div().into_any_element();
         };
         let weak = cx.weak_entity();

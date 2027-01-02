@@ -30,8 +30,10 @@ pub(super) struct PagePreview {
     pub(super) target: PagePreviewTarget,
     pub(super) title: String,
     pub(super) parsed: ParsedMarkdown,
-    pub(super) revision: u64,
-    pub(super) vault_generation: u64,
+    /// Transform key the parsed content belongs to.
+    pub(super) transform_key: MarkdownTransformKey,
+    /// Whether `parsed` came from plugin-transformed Markdown.
+    pub(super) transformed: bool,
     pub(super) position: gpui::Point<gpui::Pixels>,
     pub(super) editing: bool,
 }
@@ -203,20 +205,27 @@ impl WorkspaceView {
         let Some(content) = self.page_preview_content(&target.note) else {
             return;
         };
-        let parsed = self.parse_page_preview(&content, &target.note);
+        let Some(lookup) = self.cached_or_request_markdown_transform(&target.note, &content, cx)
+        else {
+            return;
+        };
+        let source = lookup
+            .transformed
+            .as_deref()
+            .map_or(content.as_str(), |text| text.as_str());
+        let parsed = self.parse_page_preview_source(source);
         let parsed = match &target.subpath {
             Some(subpath) => parsed.section(subpath).unwrap_or(parsed),
             None => parsed,
         };
         let title = self.page_preview_title(&target);
-        let revision = self.session.note_revision(&target.note);
-        let vault_generation = self.session.vault_generation();
+        let transformed = lookup.transformed.is_some();
         self.page_preview = Some(PagePreview {
             target,
             title,
             parsed,
-            revision,
-            vault_generation,
+            transform_key: lookup.key,
+            transformed,
             position: self.page_preview_position,
             editing: false,
         });
@@ -234,10 +243,9 @@ impl WorkspaceView {
             .map(|content| content.as_str().to_owned())
     }
 
-    fn parse_page_preview(&self, content: &str, note: &NoteId) -> ParsedMarkdown {
-        let transformed = self.transformed_markdown_for_note(content, note);
+    fn parse_page_preview_source(&self, source: &str) -> ParsedMarkdown {
         parse_note_with_callouts(
-            &transformed,
+            source,
             self.reading_options(),
             self.session.callout_registry(),
         )
@@ -256,32 +264,48 @@ impl WorkspaceView {
 
     /// Reparses the open preview when its note changed.
     pub(super) fn refresh_page_preview(&mut self, cx: &mut Context<Self>) {
-        let Some((note, revision, vault_generation, subpath)) =
-            self.page_preview.as_ref().map(|preview| {
-                (
-                    preview.target.note.clone(),
-                    preview.revision,
-                    preview.vault_generation,
-                    preview.target.subpath.clone(),
-                )
-            })
-        else {
+        let Some((note, subpath, key, transformed)) = self.page_preview.as_ref().map(|preview| {
+            (
+                preview.target.note.clone(),
+                preview.target.subpath.clone(),
+                preview.transform_key.clone(),
+                preview.transformed,
+            )
+        }) else {
             return;
         };
         if self.session.note_path(&note).is_none() {
             self.close_page_preview(cx);
             return;
         }
-        let next_revision = self.session.note_revision(&note);
-        let next_vault_generation = self.session.vault_generation();
-        if revision == next_revision && vault_generation == next_vault_generation {
-            return;
-        }
-        let Some(content) = self.session.note_content(&note).map(ToOwned::to_owned) else {
-            if let Some(preview) = self.page_preview.as_mut() {
-                preview.revision = next_revision;
-                preview.vault_generation = next_vault_generation;
+        let cache_key = self.session.cache_key();
+        let revision = self.session.note_revision(&note);
+        let current_path = self
+            .session
+            .note_path(&note)
+            .map(|path| path.as_str().to_owned());
+        let same_source = key.vault_epoch == cache_key.vault_epoch
+            && key.plugin_generation == cache_key.plugin_generation
+            && key.note == note
+            && key.revision == revision
+            && key.source_path == current_path;
+        if same_source {
+            let ready = self
+                .markdown_transforms
+                .entries
+                .get(&note)
+                .is_some_and(|cached| cached.key == key);
+            if ready == transformed
+                && (ready || self.markdown_transforms.pending.get(&note) == Some(&key))
+            {
+                return;
             }
+        }
+        let content = match self.session.note_content(&note) {
+            Some(content) => Some(content.to_owned()),
+            None => self.page_preview_content(&note),
+        };
+        let Some(content) = content else {
             return;
         };
         // A reload from disk must reach the popover editor too, or the next
@@ -294,15 +318,22 @@ impl WorkspaceView {
         {
             self.load_page_preview_editor(content.clone(), cx);
         }
-        let parsed = self.parse_page_preview(&content, &note);
+        let Some(lookup) = self.cached_or_request_markdown_transform(&note, &content, cx) else {
+            return;
+        };
+        let source = lookup
+            .transformed
+            .as_deref()
+            .map_or(content.as_str(), |text| text.as_str());
+        let parsed = self.parse_page_preview_source(source);
         let parsed = match &subpath {
             Some(subpath) => parsed.section(subpath).unwrap_or(parsed),
             None => parsed,
         };
         if let Some(preview) = self.page_preview.as_mut() {
             preview.parsed = parsed;
-            preview.revision = next_revision;
-            preview.vault_generation = next_vault_generation;
+            preview.transform_key = lookup.key;
+            preview.transformed = lookup.transformed.is_some();
         }
     }
 
@@ -564,7 +595,7 @@ mod tests {
     use gpui::{Entity, TestAppContext, point, px};
     use painit_core::NoteId;
 
-    use super::super::save_tests::{on_disk, setup, wait_for_autosave};
+    use super::super::save_tests::{on_disk, setup, setup_memory, wait_for_autosave};
     use super::*;
 
     fn hover_link(view: &Entity<WorkspaceView>, cx: &mut TestAppContext, target: &str) {
@@ -602,6 +633,24 @@ mod tests {
         });
         advance(cx, 250);
         assert!(view.read_with(cx, |view, _| view.page_preview.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_transformed_note_reaches_the_hover_preview_in_the_background(cx: &mut TestAppContext) {
+        let (view, memory) = setup_memory(cx, &[("a.md", "[[b]]\n"), ("b.md", "original\n")]);
+        memory.set_markdown_transform(Some("# B\n\nsee[^p]\n\n[^p]: hover transformed\n"));
+        hover_link(&view, cx, "b");
+        advance(cx, 400);
+        view.read_with(cx, |view, _| {
+            let preview = view.page_preview.as_ref().expect("preview opened");
+            let summaries = preview.parsed.footnote_summaries();
+            assert!(
+                summaries
+                    .iter()
+                    .any(|summary| summary.text.contains("hover transformed")),
+                "{summaries:?}"
+            );
+        });
     }
 
     #[gpui::test]

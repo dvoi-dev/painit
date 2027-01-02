@@ -458,6 +458,7 @@ pub struct WorkspaceWindowView {
 struct CachedPreview {
     note: NoteId,
     digest: ContentDigest,
+    transformed: bool,
     parsed: ParsedMarkdown,
 }
 
@@ -468,27 +469,59 @@ struct PreviewParseCache {
 }
 
 impl PreviewParseCache {
+    #[cfg(test)]
     fn parsed(
         &self,
         pane: PaneId,
         note: &NoteId,
         digest: ContentDigest,
     ) -> Option<&ParsedMarkdown> {
+        self.parsed_matching(pane, note, digest, None)
+    }
+
+    fn parsed_matching(
+        &self,
+        pane: PaneId,
+        note: &NoteId,
+        digest: ContentDigest,
+        transformed: Option<bool>,
+    ) -> Option<&ParsedMarkdown> {
         self.entries
             .get(&pane)
-            .filter(|entry| &entry.note == note && entry.digest == digest)
+            .filter(|entry| {
+                &entry.note == note
+                    && entry.digest == digest
+                    && transformed.is_none_or(|expected| entry.transformed == expected)
+            })
             .map(|entry| &entry.parsed)
     }
 
+    #[cfg(test)]
     fn store(&mut self, pane: PaneId, note: NoteId, digest: ContentDigest, parsed: ParsedMarkdown) {
+        self.store_matching(pane, note, digest, parsed, false);
+    }
+
+    fn store_matching(
+        &mut self,
+        pane: PaneId,
+        note: NoteId,
+        digest: ContentDigest,
+        parsed: ParsedMarkdown,
+        transformed: bool,
+    ) {
         self.entries.insert(
             pane,
             CachedPreview {
                 note,
                 digest,
+                transformed,
                 parsed,
             },
         );
+    }
+
+    fn forget_note(&mut self, note: &NoteId) {
+        self.entries.retain(|_, entry| &entry.note != note);
     }
 
     fn retain_panes(&mut self, live: &HashSet<PaneId>) {
@@ -715,6 +748,19 @@ impl WorkspaceWindowView {
             });
         }
         self.menu = None;
+        cx.notify();
+    }
+
+    /// Drops cached preview parses for `note` so the next frame uses its new
+    /// plugin-transformed Markdown.
+    pub(crate) fn forget_preview_note(&mut self, note: &NoteId, cx: &mut Context<Self>) {
+        self.preview_cache.borrow_mut().forget_note(note);
+        cx.notify();
+    }
+
+    /// Shows `message` in the secondary window's status line.
+    pub(crate) fn set_status(&mut self, message: String, cx: &mut Context<Self>) {
+        self.status = message;
         cx.notify();
     }
 
