@@ -488,10 +488,9 @@ impl WorkspaceView {
                 actions,
             )
         } else {
-            let weak = cx.weak_entity();
-            let on_link: LinkHandler = Rc::new(move |target, app| {
-                let _ = weak.update(app, |this: &mut Self, cx| this.open_link(target, cx));
-            });
+            // The card shows its own note: a click in it must not touch the
+            // active note behind the card.
+            let on_link = self.link_handler(Some(note.clone()), cx);
             let weak = cx.weak_entity();
             let source = note.clone();
             let on_hover: LinkHoverHandler = Rc::new(move |target, hovered, window, app| {
@@ -770,6 +769,58 @@ mod tests {
             let note = NoteId::new("b.md").unwrap();
             assert_eq!(view.session.note_content(&note), Some("**word**\n"));
             assert_eq!(view.editor.read(cx).content(), "[[b]]\n");
+        });
+    }
+
+    /// Fires the link handler the open card renders its body with.
+    fn click_card(view: &Entity<WorkspaceView>, cx: &mut TestAppContext, target: &str) {
+        let note = view.read_with(cx, |view, _| {
+            view.page_preview
+                .as_ref()
+                .expect("preview opened")
+                .target
+                .note
+                .clone()
+        });
+        let on_link = view.update(cx, |view, cx| view.link_handler(Some(note), cx));
+        cx.update(|app| on_link(target.to_owned(), app));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_task_in_the_hover_card_changes_the_previewed_note(cx: &mut TestAppContext) {
+        let (view, backend) = setup(cx, &[("a.md", "[[b]]\n- [ ] a\n"), ("b.md", "- [ ] b\n")]);
+        hover_link(&view, cx, "b");
+        advance(cx, 400);
+        click_card(&view, cx, "painit:task-toggle:1");
+        assert_eq!(on_disk(&backend, "b.md"), "- [x] b\n");
+        assert_eq!(
+            on_disk(&backend, "a.md"),
+            "[[b]]\n- [ ] a\n",
+            "the active note behind the card keeps its own task"
+        );
+    }
+
+    #[gpui::test]
+    fn a_link_in_the_hover_card_resolves_from_the_previewed_note(cx: &mut TestAppContext) {
+        let (view, _) = setup(
+            cx,
+            &[
+                ("a.md", "[[two/b]]\n"),
+                ("one/plan.md", "one plan\n"),
+                ("two/b.md", "[[plan]]\n"),
+                ("two/plan.md", "two plan\n"),
+            ],
+        );
+        hover_link(&view, cx, "two/b");
+        advance(cx, 400);
+        click_card(&view, cx, "plan");
+        view.read_with(cx, |view, _| {
+            assert_eq!(
+                view.session.active_note().map(ToString::to_string),
+                Some("two/plan.md".to_owned()),
+                "the link resolves from the card's note, not the active one"
+            );
         });
     }
 }

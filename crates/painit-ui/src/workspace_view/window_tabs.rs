@@ -454,8 +454,11 @@ impl WorkspaceView {
             .or_else(|| self.session.saved_content(&note))
             .map(ToOwned::to_owned)
             .ok_or_else(|| "The note has no open draft".to_owned())?;
-        let updated =
-            with_toggled_task(&content, line).ok_or_else(|| format!("No task on line {line}"))?;
+        let transformed = self.transformed_markdown_for_note(&content, &note);
+        let source_line = super::note_actions::task_source_line(&content, &transformed, line)
+            .ok_or_else(|| format!("The task on line {line} is not in the note"))?;
+        let updated = with_toggled_task(&content, source_line)
+            .ok_or_else(|| format!("No task on line {source_line}"))?;
         let modified = self.session.set_note_content(&note, updated);
         self.mark_window_tabs_dirty(&note, DirtyFlag::from(modified));
         if self.loaded_note.as_ref() == Some(&note)

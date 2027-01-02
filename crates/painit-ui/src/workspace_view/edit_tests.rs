@@ -190,3 +190,86 @@ fn undo_in_a_second_window_belongs_to_the_text_it_shows(cx: &mut TestAppContext)
     show("a.md", cx);
     undo("changed elsewhere");
 }
+
+/// The link handler a surface showing `note` (a hover card, a stacked tab)
+/// builds, fired outside any entity update so it can borrow the app again.
+fn fire_surface_link(
+    view: &Entity<WorkspaceView>,
+    cx: &mut TestAppContext,
+    owner: &str,
+    target: &str,
+) {
+    let owner = NoteId::new(owner).expect("owner note");
+    let on_link = view.update(cx, |view, cx| view.link_handler(Some(owner), cx));
+    cx.update(|app| on_link(target.to_owned(), app));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_task_in_a_stacked_tab_changes_that_tabs_note(cx: &mut TestAppContext) {
+    let (view, backend) = setup(cx, &[("a.md", "- [ ] a\n"), ("b.md", "- [ ] b\n")]);
+    view.update(cx, |view, cx| {
+        view.toggle_stacked_tabs(cx);
+        view.open_note_in_new_tab(NoteId::new("b.md").unwrap(), cx);
+        let a = view
+            .session
+            .workspace()
+            .find_tab_by_note(&NoteId::new("a.md").unwrap())
+            .expect("a's tab");
+        view.session
+            .workspace_mut()
+            .activate_tab(a)
+            .expect("a again");
+    });
+    fire_surface_link(&view, cx, "b.md", "painit:task-toggle:1");
+    assert_eq!(on_disk(&backend, "b.md"), "- [x] b\n");
+    assert_eq!(
+        on_disk(&backend, "a.md"),
+        "- [ ] a\n",
+        "the active note's own task stays as it was"
+    );
+}
+
+#[gpui::test]
+fn probe_toggle_through_transformed_preview(cx: &mut TestAppContext) {
+    let (view, memory) = super::save_tests::setup_memory(cx, &[("a.md", "- [ ] a\n- [ ] b\n")]);
+    memory.set_markdown_transform(Some("\n- [ ] a\n- [ ] b\n"));
+    follow(&view, cx, "painit:task-toggle:2");
+    let backend: std::sync::Arc<dyn crate::backend::UiBackend> = memory;
+    assert_eq!(on_disk(&backend, "a.md"), "- [x] a\n- [ ] b\n");
+}
+
+#[gpui::test]
+fn a_task_written_by_a_plugin_transform_is_not_toggled(cx: &mut TestAppContext) {
+    let source = "```q\n```\n- [ ] a\n- [ ] b\n- [ ] c\n";
+    let (view, memory) = super::save_tests::setup_memory(cx, &[("a.md", source)]);
+    let backend: std::sync::Arc<dyn crate::backend::UiBackend> = memory.clone();
+    // A failing code block renderer banners its error above the note, which
+    // shifts every task two lines down in the preview.
+    memory.set_markdown_transform(Some(concat!(
+        "> **Plugin error:** boom\n\n",
+        "```q\n```\n- [ ] a\n- [ ] b\n- [ ] c\n",
+    )));
+    follow(&view, cx, "painit:task-toggle:5");
+    assert_eq!(
+        on_disk(&backend, "a.md"),
+        "```q\n```\n- [x] a\n- [ ] b\n- [ ] c\n",
+        "the box shown for a flips a, not the line that task used to be on"
+    );
+
+    // A task list the transform invented has no line in the note.
+    memory.set_markdown_transform(Some("\n- [ ] ghost\n- [ ] b\n"));
+    follow(&view, cx, "painit:task-toggle:2");
+    assert_eq!(
+        on_disk(&backend, "a.md"),
+        "```q\n```\n- [x] a\n- [ ] b\n- [ ] c\n",
+        "a plugin-written task must not flip an unrelated source task"
+    );
+    view.read_with(cx, |view, _| {
+        assert!(
+            view.status.contains("not in the note"),
+            "the refused toggle is reported: {}",
+            view.status
+        );
+    });
+}

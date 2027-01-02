@@ -1238,3 +1238,30 @@ fn the_pdf_page_shows_a_text_cursor(cx: &mut gpui::TestAppContext) {
     });
     assert_eq!(style.as_deref(), Some("IBeam"));
 }
+
+#[gpui::test]
+fn probe_damaged_sidecar_is_not_overwritten(cx: &mut gpui::TestAppContext) {
+    use gpui::AppContext as _;
+
+    let (_directory, path, files) = vault_pdf();
+    let root = path.parent().expect("vault root").to_path_buf();
+    let sidecar = painit_core::pdf_annotations::annotations_path(&path);
+    std::fs::write(&sidecar, "{ not json").expect("write damaged sidecar");
+    let view = cx.new(|cx| PdfView::new(cx, path, root).with_files(files));
+    cx.run_until_parked();
+    view.update(cx, |view, cx| {
+        let items = std::sync::Arc::clone(&view.items);
+        view.selection = Some((0, page_word_selection(&items)));
+        assert_eq!(view.add_selection_annotation(cx), Some(1));
+        assert!(
+            view.annotation_error.is_some(),
+            "the load error stays shown, since the highlight was not saved"
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        std::fs::read_to_string(&sidecar).expect("damaged sidecar is still there"),
+        "{ not json",
+        "a sidecar that could not be read must not be replaced"
+    );
+}

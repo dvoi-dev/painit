@@ -752,7 +752,7 @@ impl WorkspaceView {
             self.commit_active_preedit(cx);
             self.sync_active_editor_draft(cx);
         }
-        self.session.snapshot_unsaved(note)?;
+        self.session.snapshot_before_replacing(note)?;
         let modified = self.session.set_note_content(note, content);
         if in_editor {
             let text = self
@@ -1218,19 +1218,57 @@ impl WorkspaceView {
             cx.notify();
             return;
         };
-        let toggled = self
+        let Some(content) = self
             .session
             .note_content(&note)
             .or_else(|| self.session.saved_content(&note))
-            .and_then(|content| with_toggled_task(content, line));
-        let Some(updated) = toggled else {
+            .map(ToOwned::to_owned)
+        else {
             self.status = format!("No task on line {line}");
+            cx.notify();
+            return;
+        };
+        let source_line = self.preview_task_line(&note, &content, line);
+        let toggled = source_line.and_then(|source_line| with_toggled_task(&content, source_line));
+        let Some(updated) = toggled else {
+            self.status = if source_line.is_none() {
+                format!("The task on line {line} is not in the note")
+            } else {
+                format!("No task on line {line}")
+            };
             cx.notify();
             return;
         };
         let _modified = self.session.set_note_content(&note, updated);
         self.sync_editor(EditorSyncMode::ForceReloadActive, cx);
         self.save_active(cx);
+    }
+
+    /// Flips a task shown in a reading view of `note` that is not the active
+    /// note (a hover card or another tab), and saves `note`.
+    pub(super) fn toggle_preview_task(
+        &mut self,
+        note: &NoteId,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.session.ensure_draft(note);
+        let content = self
+            .session
+            .note_content(note)
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| format!("No task on line {line} of {}", note.as_str()))?;
+        let source_line = self
+            .preview_task_line(note, &content, line)
+            .ok_or_else(|| format!("No task on line {line} of {}", note.as_str()))?;
+        self.flip_task_in_note(note, source_line, cx)
+    }
+
+    /// The line of `note`'s own text that the reading view's task on `line`
+    /// refers to.
+    fn preview_task_line(&self, note: &NoteId, content: &str, line: usize) -> Option<usize> {
+        let transformed = self.transformed_markdown_for_note(content, note);
+        task_source_line(content, &transformed, line)
     }
 
     /// Flips a task shown through an embed, in the note that holds it.
@@ -1241,15 +1279,25 @@ impl WorkspaceView {
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
         let note = NoteId::new(path).map_err(|error| error.to_string())?;
-        self.session.ensure_draft(&note);
+        self.flip_task_in_note(&note, line, cx)
+    }
+
+    /// Flips the task on one-based `line` of `note` and saves it.
+    fn flip_task_in_note(
+        &mut self,
+        note: &NoteId,
+        line: usize,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.session.ensure_draft(note);
         let updated = self
             .session
-            .note_content(&note)
+            .note_content(note)
             .and_then(|content| with_toggled_task(content, line))
-            .ok_or_else(|| format!("No task on line {line} of {path}"))?;
-        let _modified = self.session.set_note_content(&note, updated);
-        let saved = self.popout_save(&note, cx);
-        self.preview_cache.remove(&note);
+            .ok_or_else(|| format!("No task on line {line} of {}", note.as_str()))?;
+        let _modified = self.session.set_note_content(note, updated);
+        let saved = self.popout_save(note, cx);
+        self.preview_cache.remove(note);
         self.sync_workspace_windows_from_session(cx);
         match saved {
             PopoutSaveOutcome::Saved => Ok(()),
@@ -1258,4 +1306,29 @@ impl WorkspaceView {
             }
         }
     }
+}
+
+/// One-based line of `source` that a task on one-based `line` of the reading
+/// view refers to.
+///
+/// The reading view parses the Markdown a plugin transform produced, so its
+/// line numbers can differ from the note's own. A preview line is trusted
+/// only when the transform changed nothing, or when it names one task line of
+/// the note word for word: a task a plugin wrote has no source line, and two
+/// equal task lines cannot be told apart.
+pub(super) fn task_source_line(source: &str, transformed: &str, line: usize) -> Option<usize> {
+    let index = line.checked_sub(1)?;
+    if source == transformed {
+        return Some(line);
+    }
+    let text = transformed.split('\n').nth(index)?;
+    if with_toggled_task(text, 1).is_none() {
+        return None;
+    }
+    let mut matching = source
+        .split('\n')
+        .enumerate()
+        .filter(|(_, candidate)| *candidate == text && with_toggled_task(candidate, 1).is_some());
+    let (found, _) = matching.next()?;
+    matching.next().is_none().then_some(found + 1)
 }

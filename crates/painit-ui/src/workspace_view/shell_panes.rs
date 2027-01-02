@@ -843,10 +843,7 @@ impl WorkspaceView {
                     .into_any_element()
             }
             ViewMode::Preview => {
-                let weak = cx.weak_entity();
-                let on_link: LinkHandler = Rc::new(move |target, app| {
-                    let _ = weak.update(app, |this: &mut Self, cx| this.open_link(target, cx));
-                });
+                let on_link = self.link_handler(Some(note.clone()), cx);
                 let empty = ParsedMarkdown::default();
                 let parsed = self
                     .preview_cache
@@ -975,10 +972,8 @@ impl WorkspaceView {
         if let Some(external) = self.render_external(tab.note()) {
             return external;
         }
-        let weak = cx.weak_entity();
-        let on_link: LinkHandler = Rc::new(move |target, app| {
-            let _ = weak.update(app, |this: &mut Self, cx| this.open_link(target, cx));
-        });
+        // A static tab shows its own note, which need not be the active one.
+        let on_link = self.link_handler(Some(tab.note().clone()), cx);
         let empty = ParsedMarkdown::default();
         let parsed = self
             .preview_cache

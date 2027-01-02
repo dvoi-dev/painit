@@ -306,6 +306,9 @@ pub struct PdfView {
     editing_note: Option<AnnotationNoteEditor>,
     /// Why the sidecar could not be read or written, shown in the sidebar.
     annotation_error: Option<String>,
+    /// The sidecar exists but could not be read, so it is left untouched:
+    /// writing would replace annotations this session never saw.
+    sidecar_unreadable: bool,
     /// The vault files used to save the sidecar; `None` without a vault.
     files: Option<VaultFiles>,
     /// Inserts a quote into a note; the workspace supplies this.
@@ -390,6 +393,7 @@ impl PdfView {
             annotations_open: false,
             editing_note: None,
             annotation_error: None,
+            sidecar_unreadable: false,
             files: None,
             note_inserter: None,
         };
@@ -795,7 +799,6 @@ impl PdfView {
         self.selection = None;
         self.highlight_rects.clear();
         self.selection_menu = None;
-        self.annotation_error = None;
         self.write_annotations();
         self.spawn_annotation_rects(cx);
         cx.notify();
@@ -929,7 +932,15 @@ impl PdfView {
 
     /// Writes the annotation sidecar through the vault backend; a failure is
     /// reported in the annotation sidebar.
+    ///
+    /// A sidecar this session could not read is never replaced: the file may
+    /// still hold the user's earlier highlights, so the load error stays up
+    /// and the annotations added here wait in memory only.
     fn write_annotations(&mut self) {
+        if self.sidecar_unreadable {
+            self.annotations_open = true;
+            return;
+        }
         let Some(files) = &self.files else {
             return;
         };
@@ -1085,6 +1096,7 @@ impl PdfView {
                 self.selection_menu = None;
                 self.annotations = loaded.annotations;
                 self.annotation_error = loaded.annotation_error;
+                self.sidecar_unreadable = self.annotation_error.is_some();
                 self.annotation_rects.clear();
                 self.editing_note = None;
                 if self.annotation_error.is_some() {

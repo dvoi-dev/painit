@@ -73,7 +73,9 @@ Adopt **Option 2**: one JSON sidecar beside each annotated PDF, named
 - Missing `note`, `createdMs`, `modifiedMs`, and `version` take defaults, and
   unknown keys are ignored. A file over 4 MiB or one that fails to parse is
   reported at the top of the annotation sidebar, and the PDF opens with an
-  empty annotation list.
+  empty annotation list. Such a file is never replaced: while it cannot be
+  read, highlights stay in memory and the error stays on screen, so earlier
+  annotations this session never saw are not lost.
 
 The viewer reads the sidecar on its background document load and writes it
 through `UiBackend::replace_file`. Because the sidecar sits beside the PDF,

@@ -56,27 +56,51 @@ impl WorkspaceView {
     }
 
     pub(super) fn open_link(&mut self, target: String, cx: &mut Context<Self>) {
+        self.open_link_from(None, target, cx);
+    }
+
+    /// The link handler a surface showing `owner` uses, so a click there
+    /// follows and toggles against the note the surface shows.
+    ///
+    /// `None` is for surfaces that always show the active note.
+    pub(super) fn link_handler(
+        &self,
+        owner: Option<NoteId>,
+        cx: &mut Context<Self>,
+    ) -> LinkHandler {
+        let weak = cx.weak_entity();
+        Rc::new(move |target, app| {
+            let owner = owner.clone();
+            let _ = weak.update(app, |this: &mut Self, cx| {
+                this.open_link_from(owner.as_ref(), target, cx);
+            });
+        })
+    }
+
+    /// Follows a link or task box clicked in a surface showing `owner`; `None`
+    /// means the surface shows the active note.
+    pub(super) fn open_link_from(
+        &mut self,
+        owner: Option<&NoteId>,
+        target: String,
+        cx: &mut Context<Self>,
+    ) {
         if self.block_for_overlay(cx) {
             return;
         }
         self.close_page_preview(cx);
         let target = target.trim();
         if let Some(task) = crate::preview::task_toggle(target) {
-            if let Some(path) = task.embedded {
-                if let Err(message) = self.toggle_embedded_task(path, task.line, cx) {
-                    self.status = message;
-                }
-                cx.notify();
-            } else {
-                self.toggle_task_line(task.line, cx);
-            }
+            self.toggle_link_task(owner, task, cx);
             return;
         }
         if is_web_link(target) {
             cx.open_url(target);
             return;
         }
-        let source = self.session.active_note().cloned();
+        let source = owner
+            .cloned()
+            .or_else(|| self.session.active_note().cloned());
         match self.link_destination(target, source.as_ref()) {
             LinkDestination::Nowhere => {}
             LinkDestination::Note { note, subpath } => {
@@ -91,6 +115,34 @@ impl WorkspaceView {
                 cx.notify();
             }
         }
+    }
+
+    /// Flips the task box a click in a surface showing `owner` landed on.
+    ///
+    /// A hover card or a stacked tab can show a note that is not the active
+    /// one, and its boxes belong to the note it shows.
+    fn toggle_link_task(
+        &mut self,
+        owner: Option<&NoteId>,
+        task: crate::preview::TaskToggle<'_>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(path) = task.embedded {
+            if let Err(message) = self.toggle_embedded_task(path, task.line, cx) {
+                self.status = message;
+            }
+            cx.notify();
+            return;
+        }
+        let other = owner.filter(|note| self.session.active_note() != Some(*note));
+        let Some(note) = other else {
+            self.toggle_task_line(task.line, cx);
+            return;
+        };
+        if let Err(message) = self.toggle_preview_task(note, task.line, cx) {
+            self.status = message;
+        }
+        cx.notify();
     }
 
     /// Where a link written in `source` leads. The folder of `source` decides
@@ -653,13 +705,16 @@ impl WorkspaceView {
             }
         };
         let restored = if let Some(view) = self.canvas_views.get(&note).cloned() {
-            {
+            let snapshot = {
                 let canvas = view.read(cx);
-                if canvas.is_dirty() {
-                    let _snapshotted = self.session.snapshot_file_text(&path, &canvas.text());
-                }
+                self.session
+                    .snapshot_file_text(&path, &canvas.text())
+                    .map_err(|error| error.to_string())
+            };
+            match snapshot {
+                Ok(()) => view.update(cx, |view, cx| view.restore_text(&content, cx)),
+                Err(error) => Err(error),
             }
-            view.update(cx, |view, cx| view.restore_text(&content, cx))
         } else {
             self.restore_note_text(&note, content, cx)
                 .map_err(|error| error.to_string())
