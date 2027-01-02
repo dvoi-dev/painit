@@ -366,6 +366,7 @@ fn render_blocks(
                 open,
                 summary,
                 blocks,
+                ..
             } => {
                 out.push_str("<details");
                 if *open {

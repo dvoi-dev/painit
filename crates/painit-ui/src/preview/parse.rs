@@ -194,6 +194,7 @@ struct Footnotes {
     definitions: Vec<(String, Vec<String>, usize)>,
     numbers: Vec<(String, usize)>,
     callouts: usize,
+    details: usize,
     /// Containers around the text being parsed; see [`MAX_NESTING`].
     nesting: usize,
     line_breaks: LineBreaks,
@@ -225,6 +226,12 @@ impl Footnotes {
     const fn next_callout(&mut self) -> usize {
         let index = self.callouts;
         self.callouts = self.callouts.saturating_add(1);
+        index
+    }
+
+    const fn next_details(&mut self) -> usize {
+        let index = self.details;
+        self.details = self.details.saturating_add(1);
         index
     }
 }

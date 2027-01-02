@@ -577,8 +577,9 @@ fn render_blocks(blocks: &[MarkdownBlock], ctx: &RenderCtx<'_>) -> AnyElement {
                 open,
                 summary,
                 blocks,
+                index,
             } => {
-                let key = details_fold_key(summary, blocks);
+                let key = details_fold_key(*index);
                 let folded = ctx
                     .folds
                     .lock()
@@ -1162,16 +1163,12 @@ fn render_html_details(
     details.into_any_element()
 }
 
-/// A fold key for an HTML details block that cannot collide with a callout
-/// index, stable while the block's summary and body stay the same.
-fn details_fold_key(summary: &[InlineSpan], blocks: &[MarkdownBlock]) -> usize {
-    use std::hash::{Hash, Hasher};
-
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    format!("{summary:?}").hash(&mut hasher);
-    format!("{blocks:?}").hash(&mut hasher);
+/// The fold key for an HTML details block: its document ordinal with the high
+/// bit set, which no callout ordinal reaches. Two identical `<details>` blocks
+/// therefore fold apart, and the key costs no formatting or hashing per frame.
+fn details_fold_key(index: usize) -> usize {
     let high_bit = 1_usize << usize::BITS.saturating_sub(1);
-    usize::try_from(hasher.finish()).unwrap_or(0) | high_bit
+    index | high_bit
 }
 
 fn render_preformatted(text: &str, ctx: &RenderCtx<'_>) -> AnyElement {

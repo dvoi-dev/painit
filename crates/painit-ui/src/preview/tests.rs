@@ -879,7 +879,7 @@ fn html_blocks_details_pre_div_and_table_parse() {
     let parsed = parse_markdown(source);
     assert!(matches!(
         parsed.blocks().first(),
-        Some(MarkdownBlock::Details { open: true, summary, blocks })
+        Some(MarkdownBlock::Details { open: true, summary, blocks, .. })
             if summary == &[InlineSpan::Text("More".to_owned())]
                 && !blocks.is_empty()
     ));
@@ -913,6 +913,28 @@ fn html_blocks_details_pre_div_and_table_parse() {
     assert_eq!(first_cell.rowspan, 2);
     let second_cell = second.cells.get(1).expect("the aligned cell");
     assert_eq!(second_cell.alignment, TableAlignment::Right);
+}
+
+#[test]
+fn identical_details_blocks_fold_apart() {
+    let source = "<details><summary>More</summary>\n\nBody\n</details>\n\n<details><summary>More</summary>\n\nBody\n</details>\n";
+    let parsed = parse_markdown(source);
+    let ordinals: Vec<usize> = parsed
+        .blocks()
+        .iter()
+        .filter_map(|block| match block {
+            MarkdownBlock::Details { index, .. } => Some(*index),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ordinals.len(), 2, "two details blocks parse: {ordinals:?}");
+    let [first, second] = ordinals.as_slice() else {
+        unreachable!("the length is checked above");
+    };
+    assert_ne!(
+        first, second,
+        "identical details blocks must not share a fold key"
+    );
 }
 
 #[test]

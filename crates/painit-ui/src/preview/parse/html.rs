@@ -506,12 +506,14 @@ pub(super) fn parse_html_blocks(
                 (Vec::new(), inner.to_owned())
             };
             let body_lines: Vec<String> = body.split('\n').map(ToOwned::to_owned).collect();
+            let ordinal = footnotes.next_details();
             let blocks =
                 parse_nested_blocks(&body_lines, footnotes, line_base.saturating_add(index));
             let mut out = vec![MarkdownBlock::Details {
                 open,
                 summary,
                 blocks,
+                index: ordinal,
             }];
             append_trailing_content(&mut out, &collected, footnotes);
             Some((out, collected.consumed))

@@ -700,6 +700,8 @@ pub enum MarkdownBlock {
         summary: Vec<InlineSpan>,
         /// Blocks inside the panel.
         blocks: Vec<MarkdownBlock>,
+        /// Document ordinal used for fold state.
+        index: usize,
     },
     /// An HTML `<pre>` block whose whitespace is kept.
     Preformatted {
