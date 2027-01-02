@@ -199,14 +199,47 @@ fn property_kind_icon(kind: &str) -> IconName {
 }
 
 impl WorkspaceView {
-    /// Rebuilds the All properties rows when the index changed.
-    pub(super) fn refresh_all_properties(&mut self) {
+    /// Rebuilds the All properties rows when the index changed, off the UI
+    /// thread when a context is available.
+    pub(super) fn refresh_all_properties(&mut self, cx: Option<&mut Context<Self>>) {
         let key = IndexCacheKey::from_vault_key(self.session.cache_key());
         if self.sidebar_cache.all_properties_key == Some(key) {
             return;
         }
-        self.sidebar_cache.all_properties = self.session.all_properties();
-        self.sidebar_cache.all_properties_key = Some(key);
+        if self.sidebar_cache.all_properties_pending == Some(key) {
+            return;
+        }
+        let Some(cx) = cx else {
+            self.sidebar_cache.all_properties = self.session.all_properties();
+            self.sidebar_cache.all_properties_key = Some(key);
+            return;
+        };
+        let Some(snapshot) = self.sidebar_job_snapshot(key) else {
+            return;
+        };
+        let types = self
+            .session
+            .vault_settings()
+            .and_then(|settings| settings.types.clone());
+        self.sidebar_cache.all_properties_pending = Some(key);
+        let task = cx.background_spawn(async move {
+            let index = super::sidebar_cache::hydrated_snapshot_index(&snapshot);
+            let entries = crate::panes::all_properties_with_types(index.as_ref(), types.as_ref());
+            (key, entries)
+        });
+        cx.spawn(async move |this, cx| {
+            let (key, entries) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.sidebar_cache.all_properties_pending != Some(key) {
+                    return;
+                }
+                this.sidebar_cache.all_properties_pending = None;
+                this.sidebar_cache.all_properties = entries;
+                this.sidebar_cache.all_properties_key = Some(key);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn render_properties(&self, cx: &mut Context<Self>) -> (Option<usize>, AnyElement) {

@@ -17,11 +17,12 @@ impl Session {
         let Some(context) = self.vault.as_ref() else {
             return Vec::new();
         };
-        let root = context.vault.root();
-        context
-            .index
-            .backlinks_with_reader(note, |path| self.backend.read_note(root, path))
-            .unwrap_or_default()
+        backlinks_in(
+            &context.index,
+            self.backend.as_ref(),
+            context.vault.root(),
+            note,
+        )
     }
 
     /// Returns links from `.canvas` cards that resolve to `note`.
@@ -34,78 +35,12 @@ impl Session {
         let Some(context) = self.vault.as_ref() else {
             return Vec::new();
         };
-        if context.index.note(note).is_none() {
-            return Vec::new();
-        }
-        let root = context.vault.root();
-        let index = &context.index;
-        let mut out = Vec::new();
-        for attachment in index.attachments() {
-            if !attachment.ends_with(".canvas") {
-                continue;
-            }
-            let Some(text) = self
-                .backend
-                .read_attachment_text(root, attachment)
-                .ok()
-                .flatten()
-            else {
-                continue;
-            };
-            let Ok(canvas) = painit_core::Canvas::from_json(&text) else {
-                continue;
-            };
-            let title = attachment
-                .rsplit('/')
-                .next()
-                .unwrap_or(attachment)
-                .to_owned();
-            for node in canvas.nodes {
-                match node.kind {
-                    painit_core::NodeType::File => {
-                        let Some(file) = node.file else {
-                            continue;
-                        };
-                        if resolves_to_note(index, &file, attachment, note) {
-                            out.push(crate::panes::CanvasBacklink {
-                                source: attachment.to_owned(),
-                                title: title.clone(),
-                                snippet: None,
-                                link_text: file,
-                            });
-                        }
-                    }
-                    painit_core::NodeType::Text => {
-                        let Some(card) = node.text else {
-                            continue;
-                        };
-                        let document = painit_core::Document::parse(&card, "");
-                        for link in document.links {
-                            if resolves_to_note(index, &link.target, attachment, note) {
-                                out.push(crate::panes::CanvasBacklink {
-                                    source: attachment.to_owned(),
-                                    title: title.clone(),
-                                    snippet: card_line(&card, link.line),
-                                    link_text: link.target,
-                                });
-                            }
-                        }
-                        for link in painit_core::markdown::markdown_links(&card) {
-                            if resolves_to_note(index, &link.path, attachment, note) {
-                                out.push(crate::panes::CanvasBacklink {
-                                    source: attachment.to_owned(),
-                                    title: title.clone(),
-                                    snippet: card_line(&card, link.line),
-                                    link_text: link.path,
-                                });
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        out
+        canvas_backlinks_for(
+            &context.index,
+            self.backend.as_ref(),
+            context.vault.root(),
+            note,
+        )
     }
 
     /// Aggregates every frontmatter property key across the vault.
@@ -429,6 +364,100 @@ impl Session {
             .as_ref()
             .map_or_else(BTreeSet::new, |context| context.index.notes_with_tag(tag))
     }
+}
+
+/// Returns incoming backlinks for `note` from an index snapshot, reading
+/// unhydrated source bodies through `backend`.
+#[must_use]
+pub(crate) fn backlinks_in(
+    index: &VaultIndex,
+    backend: &dyn UiBackend,
+    root: &std::path::Path,
+    note: &NoteId,
+) -> Vec<Backlink> {
+    index
+        .backlinks_with_reader(note, |path| backend.read_note(root, path))
+        .unwrap_or_default()
+}
+
+/// Returns links from `.canvas` cards that resolve to `note`, reading the
+/// canvases through `backend`.
+#[must_use]
+pub(crate) fn canvas_backlinks_for(
+    index: &VaultIndex,
+    backend: &dyn UiBackend,
+    root: &std::path::Path,
+    note: &NoteId,
+) -> Vec<crate::panes::CanvasBacklink> {
+    if index.note(note).is_none() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for attachment in index.attachments() {
+        if !attachment.ends_with(".canvas") {
+            continue;
+        }
+        let Some(text) = backend
+            .read_attachment_text(root, attachment)
+            .ok()
+            .flatten()
+        else {
+            continue;
+        };
+        let Ok(canvas) = painit_core::Canvas::from_json(&text) else {
+            continue;
+        };
+        let title = attachment
+            .rsplit('/')
+            .next()
+            .unwrap_or(attachment)
+            .to_owned();
+        for node in canvas.nodes {
+            match node.kind {
+                painit_core::NodeType::File => {
+                    let Some(file) = node.file else {
+                        continue;
+                    };
+                    if resolves_to_note(index, &file, attachment, note) {
+                        out.push(crate::panes::CanvasBacklink {
+                            source: attachment.to_owned(),
+                            title: title.clone(),
+                            snippet: None,
+                            link_text: file,
+                        });
+                    }
+                }
+                painit_core::NodeType::Text => {
+                    let Some(card) = node.text else {
+                        continue;
+                    };
+                    let document = painit_core::Document::parse(&card, "");
+                    for link in document.links {
+                        if resolves_to_note(index, &link.target, attachment, note) {
+                            out.push(crate::panes::CanvasBacklink {
+                                source: attachment.to_owned(),
+                                title: title.clone(),
+                                snippet: card_line(&card, link.line),
+                                link_text: link.target,
+                            });
+                        }
+                    }
+                    for link in painit_core::markdown::markdown_links(&card) {
+                        if resolves_to_note(index, &link.path, attachment, note) {
+                            out.push(crate::panes::CanvasBacklink {
+                                source: attachment.to_owned(),
+                                title: title.clone(),
+                                snippet: card_line(&card, link.line),
+                                link_text: link.path,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
 }
 
 fn read_note_bodies_borrowed<'a>(

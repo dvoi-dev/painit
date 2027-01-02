@@ -14,7 +14,7 @@ impl WorkspaceView {
         self.right_visible = true;
         self.note_pane = pane;
         if pane == NotePane::AllProperties {
-            self.refresh_all_properties();
+            self.refresh_all_properties(Some(cx));
         }
         cx.notify();
     }

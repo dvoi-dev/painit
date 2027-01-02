@@ -91,13 +91,18 @@ impl WorkspaceView {
             &self.inline_rename,
             Some(InlineRename::Folder { path: active }) if active == path
         );
-        let row_active = menu_active || renaming;
+        let selected = self
+            .file_selection
+            .as_ref()
+            .is_some_and(|selection| selection.as_str() == path);
+        let row_active = menu_active || renaming || selected;
         div()
             .id(SharedString::from(format!("file-dir-{path}")))
             .role(Role::TreeItem)
             .aria_label(name.to_owned())
             .aria_level(depth.saturating_add(1))
             .aria_expanded(!collapsed_state.is_on())
+            .aria_selected(selected)
             .aria_position_in_set(index.saturating_add(1))
             .aria_size_of_set(total)
             .relative()

@@ -92,6 +92,61 @@ fn file_selection_prefers_existing_notes_then_active_then_first() {
     assert_eq!(resolve_file_selection(None, None, &[]), None);
 }
 
+#[gpui::test]
+fn file_tree_arrows_walk_only_visible_rows_in_tree_order(cx: &mut gpui::TestAppContext) {
+    use crate::session::test_support::add_attachment;
+
+    let (_memory, view) = workspace_with(cx, &[("z/x.md", "x\n"), ("b.md", "b\n")]);
+    view.update(cx, |view, _| {
+        add_attachment(&mut view.session, "photo.canvas");
+        view.left_visible = true;
+        view.sidebar_tab = SidebarTab::Files;
+        view.auto_reveal_active_file = false;
+        view.expanded_folders.clear();
+        view.folder_state_version = view.folder_state_version.wrapping_add(1);
+        view.file_selection = None;
+        view.refresh_sidebar_cache();
+        let visible: Vec<&str> = view
+            .sidebar_cache
+            .file_tree
+            .rows
+            .iter()
+            .map(|row| match row {
+                FileTreeRow::Directory { path, .. } => path.as_str(),
+                FileTreeRow::Note { note, .. } | FileTreeRow::External { note, .. } => {
+                    note.as_str()
+                }
+            })
+            .collect();
+        assert_eq!(visible, ["z", "b.md", "photo.canvas"]);
+
+        let selected = |view: &WorkspaceView| {
+            view.file_selection
+                .as_ref()
+                .map(|note| note.as_str().to_owned())
+        };
+        view.move_file_selection(FileTreeStep::Next);
+        assert_eq!(selected(view), Some("z".to_owned()));
+        view.move_file_selection(FileTreeStep::Next);
+        assert_eq!(
+            selected(view),
+            Some("b.md".to_owned()),
+            "the collapsed folder's hidden note is skipped"
+        );
+        view.move_file_selection(FileTreeStep::Next);
+        assert_eq!(
+            selected(view),
+            Some("photo.canvas".to_owned()),
+            "attachment rows are reachable"
+        );
+        view.move_file_selection(FileTreeStep::Next);
+        assert_eq!(selected(view), Some("z".to_owned()));
+        view.move_file_selection(FileTreeStep::Previous);
+        assert_eq!(selected(view), Some("photo.canvas".to_owned()));
+        assert_ne!(selected(view).as_deref(), Some("z/x.md"));
+    });
+}
+
 #[test]
 fn focus_target_avoids_unrendered_editors() {
     assert_eq!(

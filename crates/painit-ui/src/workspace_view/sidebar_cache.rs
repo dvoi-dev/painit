@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use painit_core::RefactorRule;
@@ -5,6 +6,25 @@ use painit_core::RefactorRule;
 use super::*;
 use crate::preview::{ReadingOptions, parse_note_with_callouts};
 use crate::session::EditOutcome;
+
+/// Returns an index with unloaded bodies read through the backend. Runs inside
+/// background jobs so a warm cache still finds mentions and properties.
+pub(super) fn hydrated_snapshot_index(snapshot: &SidebarJobSnapshot) -> Cow<'_, VaultIndex> {
+    let paths = snapshot.index.unloaded_note_paths();
+    if paths.is_empty() {
+        return Cow::Borrowed(&snapshot.index);
+    }
+    let mut index = snapshot.index.clone();
+    if let Some(root) = snapshot.root.as_deref() {
+        for path in paths {
+            if let Ok(content) = snapshot.backend.read_note(root, &path) {
+                let id = NoteId::from_path(&path);
+                let _ = index.hydrate_content(&id, content);
+            }
+        }
+    }
+    Cow::Owned(index)
+}
 
 /// Rows the Search pane lists.
 const MAX_SEARCH_ROWS: usize = 50;
@@ -222,6 +242,16 @@ impl WorkspaceView {
         reason = "One cache refresh coordinates the Files, Search, Tags, Bookmarks and Calendar panes"
     )]
     pub(super) fn refresh_sidebar_cache(&mut self) {
+        self.refresh_sidebar_cache_with_context(None);
+    }
+
+    /// Refreshes the sidebar caches from render, computing whole-vault panes in
+    /// background tasks keyed by the index state.
+    pub(super) fn refresh_sidebar_cache_in_background(&mut self, cx: &mut Context<Self>) {
+        self.refresh_sidebar_cache_with_context(Some(cx));
+    }
+
+    fn refresh_sidebar_cache_with_context(&mut self, mut cx: Option<&mut Context<Self>>) {
         let index_key = IndexCacheKey::from_vault_key(self.session.cache_key());
         if !self.left_visible || self.sidebar_tab != SidebarTab::Files {
             self.revealed_active_note = None;
@@ -298,84 +328,11 @@ impl WorkspaceView {
         let active = self.session.active_note().cloned();
         match active.as_ref() {
             Some(note) => {
-                let key = BacklinkCacheKey {
-                    index: index_key,
-                    note: note.clone(),
-                };
-                if self.sidebar_cache.backlinks.key.as_ref() != Some(&key) {
-                    if self
-                        .sidebar_cache
-                        .backlinks
-                        .key
-                        .as_ref()
-                        .map(|key| &key.note)
-                        != Some(note)
-                    {
-                        // A different note lists different rows.
-                        self.backlink_selection = None;
-                    }
-                    self.sidebar_cache.backlinks.backlinks = self.session.backlinks(note);
-                    self.sidebar_cache.backlinks.canvas_backlinks =
-                        self.session.canvas_backlinks(note);
-                    self.sidebar_cache.backlinks.key = Some(key);
-                }
+                self.refresh_active_backlinks(note, index_key, cx.as_deref_mut());
+                let vault_epoch = index_key.vault_epoch;
                 let revision = self.session.note_revision(note);
                 let extra = self.backlink_state.extra_context;
-                let mention_key = MentionCacheKey {
-                    index: index_key,
-                    note: note.clone(),
-                    extra_context: extra,
-                };
-                // Each direction scans either the whole vault or every title, so
-                // compute it only while its own pane is showing.
-                if self.right_visible && self.note_pane == NotePane::Backlinks {
-                    if self.sidebar_cache.mentions.incoming_key.as_ref() != Some(&mention_key) {
-                        if let Some(index) = self.session.index() {
-                            let excluded = |note: &NoteId| self.session.is_excluded(note.as_str());
-                            self.sidebar_cache.mentions.incoming =
-                                unlinked_incoming_with_context(index, note, extra)
-                                    .without(excluded);
-                        }
-                        self.sidebar_cache.mentions.incoming_key = Some(mention_key);
-                    }
-                } else if self.right_visible
-                    && self.note_pane == NotePane::Outgoing
-                    && self.sidebar_cache.mentions.outgoing_key.as_ref() != Some(&mention_key)
-                {
-                    // The all-note finder only changes with the index, so reuse it
-                    // across edits to the open note.
-                    let stale_finder = self
-                        .sidebar_cache
-                        .mentions
-                        .outgoing_finder
-                        .as_ref()
-                        .is_none_or(|(key, _)| *key != index_key);
-                    if stale_finder && let Some(index) = self.session.index() {
-                        self.sidebar_cache.mentions.outgoing_finder =
-                            Some((index_key, crate::panes::MentionFinder::for_all(index)));
-                    }
-                    if let Some(index) = self.session.index() {
-                        let outgoing = self
-                            .sidebar_cache
-                            .mentions
-                            .outgoing_finder
-                            .as_ref()
-                            .map_or_else(Vec::new, |(_, finder)| {
-                                crate::panes::unlinked_outgoing_with_finder(
-                                    index, note, extra, finder,
-                                )
-                            });
-                        let mut outgoing = outgoing;
-                        outgoing.retain(|mention| {
-                            !mention
-                                .target
-                                .as_ref()
-                                .is_some_and(|target| self.session.is_excluded(target.as_str()))
-                        });
-                        self.sidebar_cache.mentions.outgoing = outgoing;
-                    }
-                    self.sidebar_cache.mentions.outgoing_key = Some(mention_key);
-                }
+                self.refresh_active_mentions(note, index_key, extra, cx.as_deref_mut());
                 // The outline and properties panes are the only readers of the
                 // parsed document, so a hidden sidebar does not pay for a full
                 // parse on every keystroke.
@@ -385,10 +342,11 @@ impl WorkspaceView {
                         NotePane::Outline | NotePane::Properties | NotePane::Plugins
                     );
                 let stale_document = needs_document
-                    && self
-                        .pane_document
-                        .as_ref()
-                        .is_none_or(|cached| cached.note != *note || cached.revision != revision);
+                    && self.pane_document.as_ref().is_none_or(|cached| {
+                        cached.vault_epoch != vault_epoch
+                            || cached.note != *note
+                            || cached.revision != revision
+                    });
                 if stale_document {
                     if let Some(content) = self.session.note_content(note) {
                         let title = self
@@ -401,6 +359,7 @@ impl WorkspaceView {
                             .vault_settings()
                             .and_then(|settings| settings.types.as_ref());
                         self.pane_document = Some(PaneDocument {
+                            vault_epoch,
                             note: note.clone(),
                             revision,
                             rows: property_rows_with_types(&document.frontmatter, types),
@@ -413,6 +372,7 @@ impl WorkspaceView {
                 }
                 if self.right_visible && self.note_pane == NotePane::Footnotes {
                     let footnote_key = FootnoteCacheKey {
+                        vault_epoch,
                         note: note.clone(),
                         revision,
                     };
@@ -429,26 +389,286 @@ impl WorkspaceView {
             }
             None => {
                 self.sidebar_cache.backlinks.key = None;
+                self.sidebar_cache.backlinks.pending = None;
                 self.sidebar_cache.backlinks.backlinks.clear();
+                self.sidebar_cache.backlinks.canvas_backlinks.clear();
                 self.sidebar_cache.mentions.incoming_key = None;
                 self.sidebar_cache.mentions.outgoing_key = None;
+                self.sidebar_cache.mentions.incoming_pending = None;
+                self.sidebar_cache.mentions.outgoing_pending = None;
                 self.sidebar_cache.mentions.incoming = MentionSection::default();
                 self.sidebar_cache.mentions.outgoing.clear();
                 self.sidebar_cache.footnotes.key = None;
                 self.sidebar_cache.footnotes.entries.clear();
                 self.pane_document = None;
                 self.sidebar_cache.doc_backlinks.clear();
+                self.sidebar_cache.doc_backlinks_pending.clear();
             }
         }
         if self.right_visible && self.note_pane == NotePane::AllProperties {
-            self.refresh_all_properties();
+            self.refresh_all_properties(cx.as_deref_mut());
         }
-        self.refresh_doc_backlinks(active.as_ref(), index_key);
+        self.refresh_doc_backlinks(active.as_ref(), index_key, cx);
+    }
+
+    /// Returns the owned index snapshot background jobs read, cloning the
+    /// index once per generation and reusing it for every pane.
+    pub(super) fn sidebar_job_snapshot(
+        &mut self,
+        key: IndexCacheKey,
+    ) -> Option<Arc<SidebarJobSnapshot>> {
+        if let Some((cached, snapshot)) = self.sidebar_cache.index_snapshot.as_ref()
+            && *cached == key
+        {
+            return Some(Arc::clone(snapshot));
+        }
+        let index = self.session.index()?.clone();
+        let excluded = index
+            .notes()
+            .filter(|note| self.session.is_excluded(note.path().as_str()))
+            .map(|note| note.id().clone())
+            .collect();
+        let snapshot = Arc::new(SidebarJobSnapshot {
+            index,
+            excluded,
+            backend: Arc::clone(self.session.backend()),
+            root: self.session.vault_root().map(|root| root.to_path_buf()),
+        });
+        self.sidebar_cache.index_snapshot = Some((key, Arc::clone(&snapshot)));
+        Some(snapshot)
+    }
+
+    /// Refreshes the active note's linked backlinks and canvas backlinks.
+    fn refresh_active_backlinks(
+        &mut self,
+        note: &NoteId,
+        index_key: IndexCacheKey,
+        cx: Option<&mut Context<Self>>,
+    ) {
+        let key = BacklinkCacheKey {
+            index: index_key,
+            note: note.clone(),
+        };
+        let done = self.sidebar_cache.backlinks.key.as_ref() == Some(&key);
+        let pending = self.sidebar_cache.backlinks.pending.as_ref() == Some(&key);
+        if done || pending {
+            return;
+        }
+        if self
+            .sidebar_cache
+            .backlinks
+            .key
+            .as_ref()
+            .map(|cached| &cached.note)
+            != Some(note)
+        {
+            // A different note lists different rows.
+            self.backlink_selection = None;
+            let cache = &mut self.sidebar_cache.backlinks;
+            cache.key = None;
+            cache.backlinks.clear();
+            cache.canvas_backlinks.clear();
+        }
+        if let Some(cx) = cx {
+            let Some(snapshot) = self.sidebar_job_snapshot(index_key) else {
+                return;
+            };
+            let Some(root) = snapshot.root.clone() else {
+                return;
+            };
+            self.sidebar_cache.backlinks.pending = Some(key.clone());
+            let target = note.clone();
+            let task = cx.background_spawn(async move {
+                let backlinks = crate::session::backlinks_in(
+                    &snapshot.index,
+                    snapshot.backend.as_ref(),
+                    &root,
+                    &target,
+                );
+                let canvas_backlinks = crate::session::canvas_backlinks_for(
+                    &snapshot.index,
+                    snapshot.backend.as_ref(),
+                    &root,
+                    &target,
+                );
+                (key, backlinks, canvas_backlinks)
+            });
+            cx.spawn(async move |this, cx| {
+                let (key, backlinks, canvas_backlinks) = task.await;
+                let _ = this.update(cx, |this, cx| {
+                    let cache = &mut this.sidebar_cache.backlinks;
+                    if cache.pending.as_ref() != Some(&key) {
+                        return;
+                    }
+                    cache.pending = None;
+                    cache.key = Some(key);
+                    cache.backlinks = backlinks;
+                    cache.canvas_backlinks = canvas_backlinks;
+                    cx.notify();
+                });
+            })
+            .detach();
+        } else {
+            let backlinks = self.session.backlinks(note);
+            let canvas_backlinks = self.session.canvas_backlinks(note);
+            let cache = &mut self.sidebar_cache.backlinks;
+            cache.backlinks = backlinks;
+            cache.canvas_backlinks = canvas_backlinks;
+            cache.key = Some(key);
+        }
+    }
+
+    /// Refreshes the active Note pane's unlinked mention direction.
+    fn refresh_active_mentions(
+        &mut self,
+        note: &NoteId,
+        index_key: IndexCacheKey,
+        extra: bool,
+        cx: Option<&mut Context<Self>>,
+    ) {
+        if !self.right_visible {
+            return;
+        }
+        let key = MentionCacheKey {
+            index: index_key,
+            note: note.clone(),
+            extra_context: extra,
+        };
+        match self.note_pane {
+            NotePane::Backlinks => {
+                let done = self.sidebar_cache.mentions.incoming_key.as_ref() == Some(&key);
+                let pending = self.sidebar_cache.mentions.incoming_pending.as_ref() == Some(&key);
+                if done || pending {
+                    return;
+                }
+                let different = self
+                    .sidebar_cache
+                    .mentions
+                    .incoming_key
+                    .as_ref()
+                    .is_some_and(|cached| cached.note != *note || cached.extra_context != extra);
+                if different {
+                    self.sidebar_cache.mentions.incoming_key = None;
+                    self.sidebar_cache.mentions.incoming = MentionSection::default();
+                }
+                if let Some(cx) = cx {
+                    let Some(snapshot) = self.sidebar_job_snapshot(index_key) else {
+                        return;
+                    };
+                    self.sidebar_cache.mentions.incoming_pending = Some(key.clone());
+                    let target = note.clone();
+                    let task = cx.background_spawn(async move {
+                        let index = hydrated_snapshot_index(&snapshot);
+                        let incoming =
+                            unlinked_incoming_with_context(index.as_ref(), &target, extra)
+                                .without(|candidate| snapshot.excluded.contains(candidate));
+                        (key, incoming)
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let (key, incoming) = task.await;
+                        let _ = this.update(cx, |this, cx| {
+                            let cache = &mut this.sidebar_cache.mentions;
+                            if cache.incoming_pending.as_ref() != Some(&key) {
+                                return;
+                            }
+                            cache.incoming_pending = None;
+                            cache.incoming_key = Some(key);
+                            cache.incoming = incoming;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                } else {
+                    if let Some(index) = self.session.index() {
+                        let excluded = |note: &NoteId| self.session.is_excluded(note.as_str());
+                        self.sidebar_cache.mentions.incoming =
+                            unlinked_incoming_with_context(index, note, extra).without(excluded);
+                    }
+                    self.sidebar_cache.mentions.incoming_key = Some(key);
+                }
+            }
+            NotePane::Outgoing => {
+                let done = self.sidebar_cache.mentions.outgoing_key.as_ref() == Some(&key);
+                let pending = self.sidebar_cache.mentions.outgoing_pending.as_ref() == Some(&key);
+                if done || pending {
+                    return;
+                }
+                let different = self
+                    .sidebar_cache
+                    .mentions
+                    .outgoing_key
+                    .as_ref()
+                    .is_some_and(|cached| cached.note != *note || cached.extra_context != extra);
+                if different {
+                    self.sidebar_cache.mentions.outgoing_key = None;
+                    self.sidebar_cache.mentions.outgoing.clear();
+                }
+                if let Some(cx) = cx {
+                    let Some(snapshot) = self.sidebar_job_snapshot(index_key) else {
+                        return;
+                    };
+                    self.sidebar_cache.mentions.outgoing_pending = Some(key.clone());
+                    let target = note.clone();
+                    let task = cx.background_spawn(async move {
+                        let index = hydrated_snapshot_index(&snapshot);
+                        let finder = crate::panes::MentionFinder::for_all(index.as_ref());
+                        let mut outgoing = crate::panes::unlinked_outgoing_with_finder(
+                            index.as_ref(),
+                            &target,
+                            extra,
+                            &finder,
+                        );
+                        outgoing.retain(|mention| {
+                            !mention
+                                .target
+                                .as_ref()
+                                .is_some_and(|target| snapshot.excluded.contains(target))
+                        });
+                        (key, outgoing)
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let (key, outgoing) = task.await;
+                        let _ = this.update(cx, |this, cx| {
+                            let cache = &mut this.sidebar_cache.mentions;
+                            if cache.outgoing_pending.as_ref() != Some(&key) {
+                                return;
+                            }
+                            cache.outgoing_pending = None;
+                            cache.outgoing_key = Some(key);
+                            cache.outgoing = outgoing;
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                } else {
+                    if let Some(index) = self.session.index() {
+                        let finder = crate::panes::MentionFinder::for_all(index);
+                        let mut outgoing = crate::panes::unlinked_outgoing_with_finder(
+                            index, note, extra, &finder,
+                        );
+                        outgoing.retain(|mention| {
+                            !mention
+                                .target
+                                .as_ref()
+                                .is_some_and(|target| self.session.is_excluded(target.as_str()))
+                        });
+                        self.sidebar_cache.mentions.outgoing = outgoing;
+                    }
+                    self.sidebar_cache.mentions.outgoing_key = Some(key);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Refreshes the cached backlinks sections for every note whose
     /// in-document block may be drawn this frame.
-    fn refresh_doc_backlinks(&mut self, active: Option<&NoteId>, index_key: IndexCacheKey) {
+    fn refresh_doc_backlinks(
+        &mut self,
+        active: Option<&NoteId>,
+        index_key: IndexCacheKey,
+        mut cx: Option<&mut Context<Self>>,
+    ) {
         let mut notes = Vec::new();
         if let Some(active) = active {
             notes.push(active.clone());
@@ -477,25 +697,119 @@ impl WorkspaceView {
             if !stale {
                 continue;
             }
-            let backlinks = self.session.backlinks(note);
-            let mentions = self
-                .session
-                .index()
-                .map_or_else(MentionSection::default, |index| {
-                    unlinked_incoming_with_context(index, note, extra)
-                        .without(|note| self.session.is_excluded(note.as_str()))
+            if self.sidebar_cache.doc_backlinks_pending.get(note) == Some(&key) {
+                continue;
+            }
+            // Share the pane's result for the same note, direction, and index.
+            let links_key = BacklinkCacheKey {
+                index: index_key,
+                note: note.clone(),
+            };
+            let mention_key = MentionCacheKey {
+                index: index_key,
+                note: note.clone(),
+                extra_context: extra,
+            };
+            let cached_backlinks = (self.sidebar_cache.backlinks.key.as_ref() == Some(&links_key))
+                .then(|| self.sidebar_cache.backlinks.backlinks.clone());
+            let cached_mentions = (self.sidebar_cache.mentions.incoming_key.as_ref()
+                == Some(&mention_key))
+            .then(|| self.sidebar_cache.mentions.incoming.clone());
+            // The Backlinks pane is already computing the same mentions; its
+            // result fills this block on the next refresh.
+            if cached_mentions.is_none()
+                && active.is_some_and(|active| active == note)
+                && self.right_visible
+                && self.note_pane == NotePane::Backlinks
+                && self.sidebar_cache.mentions.incoming_pending.as_ref() == Some(&mention_key)
+            {
+                continue;
+            }
+            if let (Some(backlinks), Some(mentions)) = (&cached_backlinks, &cached_mentions) {
+                self.sidebar_cache.doc_backlinks.insert(
+                    note.clone(),
+                    DocBacklinkCache {
+                        key: Some(key),
+                        backlinks: backlinks.clone(),
+                        mentions: mentions.clone(),
+                    },
+                );
+                continue;
+            }
+            if let Some(cx) = cx.as_deref_mut() {
+                let Some(snapshot) = self.sidebar_job_snapshot(index_key) else {
+                    continue;
+                };
+                let Some(root) = snapshot.root.clone() else {
+                    continue;
+                };
+                self.sidebar_cache
+                    .doc_backlinks_pending
+                    .insert(note.clone(), key.clone());
+                let target = note.clone();
+                let task = cx.background_spawn(async move {
+                    let backlinks = cached_backlinks.unwrap_or_else(|| {
+                        crate::session::backlinks_in(
+                            &snapshot.index,
+                            snapshot.backend.as_ref(),
+                            &root,
+                            &target,
+                        )
+                    });
+                    let mentions = cached_mentions.unwrap_or_else(|| {
+                        let index = hydrated_snapshot_index(&snapshot);
+                        unlinked_incoming_with_context(index.as_ref(), &target, extra)
+                            .without(|candidate| snapshot.excluded.contains(candidate))
+                    });
+                    (key, backlinks, mentions)
                 });
-            self.sidebar_cache.doc_backlinks.insert(
-                note.clone(),
-                DocBacklinkCache {
-                    key: Some(key),
-                    backlinks,
-                    mentions,
-                },
-            );
+                cx.spawn(async move |this, cx| {
+                    let (key, backlinks, mentions) = task.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.sidebar_cache.doc_backlinks_pending.get(&key.note) != Some(&key) {
+                            return;
+                        }
+                        this.sidebar_cache.doc_backlinks_pending.remove(&key.note);
+                        this.sidebar_cache.doc_backlinks.insert(
+                            key.note.clone(),
+                            DocBacklinkCache {
+                                key: Some(key),
+                                backlinks,
+                                mentions,
+                            },
+                        );
+                        cx.notify();
+                    });
+                })
+                .detach();
+            } else {
+                let backlinks = cached_backlinks.unwrap_or_else(|| self.session.backlinks(note));
+                let mentions = cached_mentions.unwrap_or_else(|| {
+                    self.session
+                        .index()
+                        .map_or_else(MentionSection::default, |index| {
+                            unlinked_incoming_with_context(index, note, extra)
+                                .without(|candidate| self.session.is_excluded(candidate.as_str()))
+                        })
+                });
+                self.sidebar_cache.doc_backlinks.insert(
+                    note.clone(),
+                    DocBacklinkCache {
+                        key: Some(key),
+                        backlinks,
+                        mentions,
+                    },
+                );
+            }
         }
         self.sidebar_cache
             .doc_backlinks
+            .retain(|note, _| self.session.note_revision(note) != 0);
+        self.sidebar_cache
+            .doc_backlinks_pending
+            .retain(|note, _| self.session.note_revision(note) != 0);
+        self.doc_backlink_groups_cache
+            .borrow_mut()
             .retain(|note, _| self.session.note_revision(note) != 0);
     }
 
@@ -652,17 +966,18 @@ impl WorkspaceView {
             self.status_stats = None;
             return;
         };
+        let vault_epoch = self.session.cache_key().vault_epoch;
         let revision = self.session.note_revision(&note);
-        let stale = self
-            .status_stats
-            .as_ref()
-            .is_none_or(|cached| cached.note != note || cached.revision != revision);
+        let stale = self.status_stats.as_ref().is_none_or(|cached| {
+            cached.vault_epoch != vault_epoch || cached.note != note || cached.revision != revision
+        });
         if stale {
             let stats = self.session.note_content(&note).map_or_else(
                 painit_core::text::TextStatistics::default,
                 painit_core::text::statistics,
             );
             self.status_stats = Some(StatusStatistics {
+                vault_epoch,
                 note,
                 revision,
                 stats,

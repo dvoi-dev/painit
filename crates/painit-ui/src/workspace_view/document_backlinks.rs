@@ -2,10 +2,10 @@
 
 use super::backlinks_model::{BacklinkGroup, MentionLink};
 use super::{
-    AnyElement, Context, DocBacklinkState, FONT_UI_SMALL, FONT_UI_SMALLER, IconName,
-    InteractiveElement, IntoElement, NoteId, NotePaneGroup, ParentElement, RADIUS_S, Range,
-    SharedString, StatefulInteractiveElement, Styled, WorkspaceView, div, ellipsis_label,
-    highlighted_text, icon, px,
+    AnyElement, BacklinkGroupsKey, Context, DocBacklinkState, FONT_UI_SMALL, FONT_UI_SMALLER,
+    IconName, IndexCacheKey, InteractiveElement, IntoElement, NoteId, NotePaneGroup, ParentElement,
+    RADIUS_S, Range, SharedString, StatefulInteractiveElement, Styled, WorkspaceView, div,
+    ellipsis_label, highlighted_text, icon, px,
 };
 
 impl WorkspaceView {
@@ -81,14 +81,36 @@ impl WorkspaceView {
         let Some(cache) = self.sidebar_cache.doc_backlinks.get(note) else {
             return div().into_any_element();
         };
-        let groups = self.backlink_groups(
-            &cache.backlinks,
-            &[],
-            &cache.mentions,
-            state.extra_context,
-            "",
-            state.sort,
-        );
+        let groups_key = BacklinkGroupsKey {
+            index: IndexCacheKey::from_vault_key(self.session.cache_key()),
+            extra: state.extra_context,
+            query: String::new(),
+            sort: state.sort,
+            links: None,
+            mentions: None,
+            doc: cache.key.clone(),
+        };
+        let cached = {
+            let cache = self.doc_backlink_groups_cache.borrow();
+            cache
+                .get(note)
+                .filter(|(cached_key, _)| *cached_key == groups_key)
+                .map(|(_, groups)| groups.clone())
+        };
+        let groups = cached.unwrap_or_else(|| {
+            let built = self.backlink_groups(
+                &cache.backlinks,
+                &[],
+                &cache.mentions,
+                state.extra_context,
+                "",
+                state.sort,
+            );
+            self.doc_backlink_groups_cache
+                .borrow_mut()
+                .insert(note.clone(), (groups_key, built.clone()));
+            built
+        });
         let field_id = format!("doc-backlinks-{}", note.as_str());
         let block = div()
             .id(SharedString::from(field_id))

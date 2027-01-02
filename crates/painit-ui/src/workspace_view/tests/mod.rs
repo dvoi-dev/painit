@@ -79,4 +79,5 @@ mod commands;
 mod menus;
 mod properties;
 mod sidebar;
+mod sidebar_background;
 mod vault;

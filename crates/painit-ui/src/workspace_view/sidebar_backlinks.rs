@@ -310,15 +310,35 @@ impl WorkspaceView {
 
     /// Lists the visible backlinks pane rows in render order.
     fn backlink_list_rows(&self) -> Vec<BacklinkListRow> {
-        self.backlink_groups(
-            &self.sidebar_cache.backlinks.backlinks,
-            &self.sidebar_cache.backlinks.canvas_backlinks,
-            &self.sidebar_cache.mentions.incoming,
-            self.backlink_state.extra_context,
-            &self.backlink_query(),
-            self.backlink_state.sort,
-        )
-        .into_rows(&self.collapsed_groups)
+        let key = BacklinkGroupsKey {
+            index: IndexCacheKey::from_vault_key(self.session.cache_key()),
+            extra: self.backlink_state.extra_context,
+            query: self.backlink_query(),
+            sort: self.backlink_state.sort,
+            links: self.sidebar_cache.backlinks.key.clone(),
+            mentions: self.sidebar_cache.mentions.incoming_key.clone(),
+            doc: None,
+        };
+        let cached = {
+            let cache = self.backlink_groups_cache.borrow();
+            cache
+                .as_ref()
+                .filter(|(cached_key, _)| *cached_key == key)
+                .map(|(_, groups)| groups.clone())
+        };
+        let groups = cached.unwrap_or_else(|| {
+            let built = self.backlink_groups(
+                &self.sidebar_cache.backlinks.backlinks,
+                &self.sidebar_cache.backlinks.canvas_backlinks,
+                &self.sidebar_cache.mentions.incoming,
+                self.backlink_state.extra_context,
+                &self.backlink_query(),
+                self.backlink_state.sort,
+            );
+            *self.backlink_groups_cache.borrow_mut() = Some((key, built.clone()));
+            built
+        });
+        groups.into_rows(&self.collapsed_groups)
     }
 
     /// Returns a note's source text for building wider backlink context.

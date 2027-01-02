@@ -223,6 +223,86 @@ fn saving_window_state_writes_the_obsidian_workspace_layout(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
+fn switching_vaults_replaces_properties_outline_and_word_counts(cx: &mut gpui::TestAppContext) {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+
+    use crate::backend::{UiBackend, VaultSettings, VaultWindowState};
+    use crate::session::load_vault;
+    use crate::session::test_support::session_at;
+
+    use super::{EditorSyncMode, NotePane, Overlay, WorkspaceView};
+
+    let note = NoteId::new("README.md").expect("note id");
+    let (memory_a, session_a) = session_at(
+        PathBuf::from("/mock-vault-a"),
+        &[("README.md", "---\nstatus: alpha\n---\n# Alpha\none two\n")],
+        VaultSettings::default(),
+    );
+    memory_a.disable_watcher();
+    let backend: Arc<dyn UiBackend> = memory_a;
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session_a;
+        view.overlay = Overlay::None;
+        view.pending_focus = None;
+        view.session.open_note(note.clone()).expect("open note");
+        view.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        view.right_visible = true;
+        view.note_pane = NotePane::Properties;
+        view.refresh_sidebar_cache();
+        view.refresh_status_statistics();
+        view
+    });
+    view.read_with(cx, |view, _| {
+        let document = view.pane_document.as_ref().expect("properties document");
+        assert_eq!(document.rows.len(), 1);
+        assert_eq!(document.rows[0].key, "status");
+        assert_eq!(document.rows[0].value, "alpha");
+        assert!(document.outline.iter().any(|entry| entry.text == "Alpha"));
+        let stats = view.status_stats.as_ref().expect("statistics");
+        assert_eq!(stats.stats.words, 3);
+    });
+
+    let (memory_b, _session_b) = session_at(
+        PathBuf::from("/mock-vault-b"),
+        &[(
+            "README.md",
+            "---\nstatus: beta\n---\n# Beta\nthree four five\n",
+        )],
+        VaultSettings::default(),
+    );
+    memory_b.disable_watcher();
+    let backend_b: Arc<dyn UiBackend> = memory_b;
+    let snapshot =
+        load_vault(backend_b.as_ref(), PathBuf::from("/mock-vault-b")).expect("snapshot");
+    view.update(cx, |view, cx| {
+        view.finish_open_vault(Ok(snapshot), VaultWindowState::default(), cx);
+        view.session
+            .open_note(note.clone())
+            .expect("open README in the second vault");
+        view.sync_editor(EditorSyncMode::ForceReloadActive, cx);
+        view.right_visible = true;
+        view.note_pane = NotePane::Properties;
+        view.refresh_sidebar_cache();
+        view.refresh_status_statistics();
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
+        let document = view.pane_document.as_ref().expect("properties document");
+        assert_eq!(document.rows.len(), 1);
+        assert_eq!(document.rows[0].key, "status");
+        assert_eq!(document.rows[0].value, "beta");
+        assert!(document.outline.iter().any(|entry| entry.text == "Beta"));
+        assert!(!document.outline.iter().any(|entry| entry.text == "Alpha"));
+        let stats = view.status_stats.as_ref().expect("statistics");
+        assert_eq!(stats.stats.words, 4);
+    });
+}
+
+#[gpui::test]
 fn loading_an_obsidian_saved_workspace_restores_its_tabs(cx: &mut gpui::TestAppContext) {
     use std::sync::Arc;
 

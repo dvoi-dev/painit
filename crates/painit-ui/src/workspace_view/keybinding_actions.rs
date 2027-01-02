@@ -585,12 +585,63 @@ impl WorkspaceView {
             .clone()
             .or_else(|| self.session.active_note().cloned());
         if let Some(note) = note {
+            if let Some(path) = self.file_tree_directory_path(&note) {
+                self.toggle_folder_expanded(&path, cx);
+                return;
+            }
             if external_kind(std::path::Path::new(note.as_str())).is_some() {
                 self.open_external(PathBuf::from(note.as_str()), cx);
             } else {
                 self.open_note(note, cx);
             }
         }
+    }
+
+    /// Returns the folder path when `selection` names a visible directory row.
+    fn file_tree_directory_path(&self, selection: &NoteId) -> Option<String> {
+        self.sidebar_cache
+            .file_tree
+            .rows
+            .iter()
+            .find_map(|row| match row {
+                FileTreeRow::Directory { path, .. } if path == selection.as_str() => {
+                    Some(path.clone())
+                }
+                _ => None,
+            })
+    }
+
+    /// The selectable path of a visible file-tree row.
+    fn file_tree_row_selection(row: &FileTreeRow) -> Option<NoteId> {
+        match row {
+            FileTreeRow::Directory { path, .. } => NoteId::new(path.clone()).ok(),
+            FileTreeRow::Note { note, .. } | FileTreeRow::External { note, .. } => {
+                Some(note.clone())
+            }
+        }
+    }
+
+    /// Visible selectable rows with their rendered row index.
+    fn visible_file_tree_selections(&self) -> Vec<(usize, NoteId)> {
+        self.sidebar_cache
+            .file_tree
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                Self::file_tree_row_selection(row).map(|selection| (index, selection))
+            })
+            .collect()
+    }
+
+    /// Whether the cached rows were built for the current index state.
+    fn file_tree_rows_current(&self) -> bool {
+        let index_key = IndexCacheKey::from_vault_key(self.session.cache_key());
+        self.sidebar_cache
+            .file_tree
+            .key
+            .as_ref()
+            .is_some_and(|key| key.index == index_key)
     }
 
     pub(super) fn ordered_note_ids(&mut self) -> &[NoteId] {
@@ -614,12 +665,58 @@ impl WorkspaceView {
     pub(super) fn sync_file_selection(&mut self) {
         let selected = self.file_selection.clone();
         let active = self.session.active_note().cloned();
-        let notes = self.ordered_note_ids();
-        let next = resolve_file_selection(selected.as_ref(), active.as_ref(), notes);
+        let next = if self.file_tree_rows_current() {
+            let visible: Vec<NoteId> = self
+                .visible_file_tree_selections()
+                .into_iter()
+                .map(|(_, selection)| selection)
+                .collect();
+            if visible.is_empty() {
+                None
+            } else {
+                resolve_file_selection(selected.as_ref(), active.as_ref(), &visible)
+            }
+        } else {
+            let notes = self.ordered_note_ids();
+            resolve_file_selection(selected.as_ref(), active.as_ref(), notes)
+        };
         self.file_selection = next;
     }
 
     pub(super) fn move_file_selection(&mut self, step: FileTreeStep) {
+        if self.file_tree_rows_current() {
+            let selections = self.visible_file_tree_selections();
+            if !selections.is_empty() {
+                let selected = self.file_selection.clone();
+                let active = self.session.active_note().cloned();
+                let current = selected
+                    .as_ref()
+                    .and_then(|selected| {
+                        selections
+                            .iter()
+                            .position(|(_, candidate)| candidate == selected)
+                    })
+                    .or_else(|| {
+                        active.as_ref().and_then(|active| {
+                            selections
+                                .iter()
+                                .position(|(_, candidate)| candidate == active)
+                        })
+                    });
+                let len = selections.len();
+                let next = match (current, step) {
+                    (Some(current), FileTreeStep::Next) => (current + 1) % len,
+                    (Some(current), FileTreeStep::Previous) => (current + len - 1) % len,
+                    (None, FileTreeStep::Next) => 0,
+                    (None, FileTreeStep::Previous) => len - 1,
+                };
+                let (row_index, selection) = selections[next].clone();
+                self.file_selection = Some(selection);
+                self.file_tree_scroll
+                    .scroll_to_item(row_index, gpui::ScrollStrategy::Nearest);
+                return;
+            }
+        }
         let selected = self.file_selection.clone();
         let active = self.session.active_note().cloned();
         let notes = self.ordered_note_ids();
@@ -719,7 +816,11 @@ impl WorkspaceView {
         if self.file_tree_focus.is_focused(window)
             && let Some(selected) = self.file_selection.clone()
         {
-            self.start_inline_rename_note(selected, InlineRenameLocation::FileTree, cx);
+            if self.file_tree_directory_path(&selected).is_some() {
+                self.start_inline_rename_folder(selected.as_str().to_owned(), cx);
+            } else {
+                self.start_inline_rename_note(selected, InlineRenameLocation::FileTree, cx);
+            }
             return;
         }
         self.open_rename_dialog(cx);

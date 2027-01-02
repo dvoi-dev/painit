@@ -380,6 +380,10 @@ impl WorkspaceView {
                 self.preview_cache.clear();
                 self.palette_cache = PaletteCache::default();
                 self.sidebar_cache = SidebarCache::default();
+                self.pane_document = None;
+                self.status_stats = None;
+                self.backlink_groups_cache = RefCell::default();
+                self.doc_backlink_groups_cache = RefCell::default();
                 self.expanded_folders.clear();
                 self.folder_state_version = 0;
                 self.created_folders.clear();
@@ -521,6 +525,7 @@ impl WorkspaceView {
                 }
                 if this.session.hydrate_loaded_bodies(bodies) > 0 {
                     this.sidebar_cache.mentions = MentionCache::default();
+                    this.sidebar_cache.index_snapshot = None;
                     cx.notify();
                 }
             });
@@ -1173,11 +1178,16 @@ impl WorkspaceView {
                 self.schedule_autosave(cx);
             }
             let revision = self.session.note_revision(&loaded);
+            let vault_epoch = self.session.cache_key().vault_epoch;
             let stats_changed = self.status_stats.as_ref().is_none_or(|cached| {
-                cached.note != loaded || cached.revision != revision || cached.stats != stats
+                cached.vault_epoch != vault_epoch
+                    || cached.note != loaded
+                    || cached.revision != revision
+                    || cached.stats != stats
             });
             if stats_changed {
                 self.status_stats = Some(StatusStatistics {
+                    vault_epoch,
                     note: loaded.clone(),
                     revision,
                     stats,

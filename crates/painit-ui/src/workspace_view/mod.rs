@@ -30,7 +30,7 @@ use painit_core::{
     Backlink, CaseSensitivity, CommandId, DeclarativeUiNode, FloatingWindowState, FullTextQuery,
     NoteId, NotePath, Pane, PaneId, PaneNode, PluginId, ResyncRequirement, SearchField,
     SearchResult, SplitAxis, SwitcherKind, Tab, TabDirection, TabId, UiEvent, UiPanel, VaultChange,
-    VaultChangeBatch, VaultWindowState, ViewMode, WindowGeometry, Workspace,
+    VaultChangeBatch, VaultIndex, VaultWindowState, ViewMode, WindowGeometry, Workspace,
     switcher_create_target,
 };
 use serde_json::{Value, json};
@@ -184,10 +184,10 @@ use helpers::{
 };
 use page_preview::{PagePreview, PagePreviewTarget};
 use pane_cache::{
-    BacklinkCacheKey, BacklinkTimes, CachedPreview, CalendarCacheKey, DocBacklinkCache,
-    DocBacklinkCacheKey, FileTreeCacheKey, FileTreeRow, FootnoteCacheKey, IndexCacheKey,
-    MentionCache, MentionCacheKey, PaletteCache, PaletteCacheKey, PaneDocument, PanelState,
-    SearchCacheKey, SidebarCache, StatusStatistics,
+    BacklinkCacheKey, BacklinkGroupsKey, BacklinkTimes, CachedPreview, CalendarCacheKey,
+    DocBacklinkCache, DocBacklinkCacheKey, FileTreeCacheKey, FileTreeRow, FootnoteCacheKey,
+    IndexCacheKey, MentionCache, MentionCacheKey, PaletteCache, PaletteCacheKey, PaneDocument,
+    PanelState, SearchCacheKey, SidebarCache, SidebarJobSnapshot, StatusStatistics,
 };
 use pane_options::{BacklinkPaneState, DocBacklinkState};
 use preview_embeds::PreviewEmbedResolver;
@@ -778,6 +778,11 @@ pub struct WorkspaceView {
     /// What embeds read, loaded off the UI thread.
     embed_cache: Rc<EmbedCache>,
     backlink_times: RefCell<BacklinkTimes>,
+    /// Built pane backlinks rows reused between frames until an input changes.
+    backlink_groups_cache: RefCell<Option<(BacklinkGroupsKey, backlinks_model::BacklinkGroups)>>,
+    /// Built in-document backlinks rows by note.
+    doc_backlink_groups_cache:
+        RefCell<HashMap<NoteId, (BacklinkGroupsKey, backlinks_model::BacklinkGroups)>>,
     suggest_popover: SuggestPopover,
     slash_popover: SlashPopover,
     /// The open page preview popover, if any.
@@ -1463,6 +1468,8 @@ impl WorkspaceView {
             live_embeds_key: None,
             embed_cache: Rc::new(EmbedCache::new(cx.to_async())),
             backlink_times: RefCell::default(),
+            backlink_groups_cache: RefCell::default(),
+            doc_backlink_groups_cache: RefCell::default(),
             suggest_popover: SuggestPopover::new(),
             slash_popover: SlashPopover::new(),
             page_preview: None,
@@ -1619,7 +1626,7 @@ impl Render for WorkspaceView {
         self.flush_focus(window, cx);
         if self.session.vault().is_some() {
             self.refresh_live_embeds(cx);
-            self.refresh_sidebar_cache();
+            self.refresh_sidebar_cache_in_background(cx);
             if self.right_visible && self.note_pane == NotePane::Outline {
                 self.track_active_heading(cx);
             }

@@ -1,13 +1,32 @@
 //! Cached contents of the sidebar panes and the keys that make them stale.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::{
     Backlink, CanvasBacklink, ExternalKind, FileSortOrder, FootnoteSummary, HashMap, MentionMatch,
     MentionSection, NoteId, NotePath, OnOff, OutlineEntry, PaletteEntry, PaletteMode,
-    ParsedMarkdown, PluginId, PropertyRow, SearchResult, SearchSortOrder, TagNode, UiPanel,
-    VaultCacheKey, VaultPropertyEntry,
+    ParsedMarkdown, PluginId, PropertyRow, SearchResult, SearchSortOrder, TagNode, UiBackend,
+    UiPanel, VaultCacheKey, VaultIndex, VaultPropertyEntry,
 };
+
+/// Owned view of the vault index shared with background sidebar jobs.
+pub(super) struct SidebarJobSnapshot {
+    pub(super) index: VaultIndex,
+    pub(super) excluded: HashSet<NoteId>,
+    pub(super) backend: Arc<dyn UiBackend>,
+    pub(super) root: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for SidebarJobSnapshot {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SidebarJobSnapshot")
+            .field("notes", &self.index.len())
+            .finish_non_exhaustive()
+    }
+}
 
 /// One rendered declarative plugin panel.
 #[derive(Debug, Clone)]
@@ -138,7 +157,8 @@ pub(super) struct MentionCacheKey {
 pub(super) struct MentionCache {
     pub(super) incoming_key: Option<MentionCacheKey>,
     pub(super) outgoing_key: Option<MentionCacheKey>,
-    pub(super) outgoing_finder: Option<(IndexCacheKey, crate::panes::MentionFinder)>,
+    pub(super) incoming_pending: Option<MentionCacheKey>,
+    pub(super) outgoing_pending: Option<MentionCacheKey>,
     pub(super) incoming: MentionSection,
     pub(super) outgoing: Vec<MentionMatch>,
 }
@@ -152,12 +172,14 @@ pub(super) struct BacklinkCacheKey {
 #[derive(Debug, Default)]
 pub(super) struct BacklinkCache {
     pub(super) key: Option<BacklinkCacheKey>,
+    pub(super) pending: Option<BacklinkCacheKey>,
     pub(super) backlinks: Vec<Backlink>,
     pub(super) canvas_backlinks: Vec<CanvasBacklink>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct FootnoteCacheKey {
+    pub(super) vault_epoch: u64,
     pub(super) note: NoteId,
     pub(super) revision: u64,
 }
@@ -178,13 +200,17 @@ pub(super) struct SidebarCache {
     pub(super) mentions: MentionCache,
     pub(super) footnotes: FootnoteCache,
     pub(super) doc_backlinks: HashMap<NoteId, DocBacklinkCache>,
+    pub(super) doc_backlinks_pending: HashMap<NoteId, DocBacklinkCacheKey>,
     pub(super) all_properties_key: Option<IndexCacheKey>,
+    pub(super) all_properties_pending: Option<IndexCacheKey>,
     pub(super) all_properties: Vec<VaultPropertyEntry>,
+    pub(super) index_snapshot: Option<(IndexCacheKey, Arc<SidebarJobSnapshot>)>,
 }
 
 /// Cached note statistics shown in the status bar.
 #[derive(Debug, Clone)]
 pub(super) struct StatusStatistics {
+    pub(super) vault_epoch: u64,
     pub(super) note: NoteId,
     pub(super) revision: u64,
     pub(super) stats: painit_core::text::TextStatistics,
@@ -208,10 +234,23 @@ pub(super) struct DocBacklinkCache {
 /// Parsed active note used by the properties and outline panes.
 #[derive(Debug, Clone)]
 pub(super) struct PaneDocument {
+    pub(super) vault_epoch: u64,
     pub(super) note: NoteId,
     pub(super) revision: u64,
     pub(super) rows: Vec<PropertyRow>,
     pub(super) outline: Vec<OutlineEntry>,
+}
+
+/// Inputs that change a built backlinks group list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct BacklinkGroupsKey {
+    pub(super) index: IndexCacheKey,
+    pub(super) extra: bool,
+    pub(super) query: String,
+    pub(super) sort: FileSortOrder,
+    pub(super) links: Option<BacklinkCacheKey>,
+    pub(super) mentions: Option<MentionCacheKey>,
+    pub(super) doc: Option<DocBacklinkCacheKey>,
 }
 
 #[derive(Debug, Clone)]
