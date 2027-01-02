@@ -16,7 +16,7 @@ Please **do not** report security vulnerabilities through public GitHub issues, 
 
 Instead, submit a private report via GitHub Security Advisories:
 
-- **Report privately:** <https://github.com/dvoi-dev/painit/security/advisories/new>
+- **Report privately:** <https://github.com/DamavoiZ/painit/security/advisories/new>
 
 To help us triage and reproduce the issue quickly, please include:
 
