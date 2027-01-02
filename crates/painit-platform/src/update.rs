@@ -20,7 +20,7 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 
 /// GitHub API endpoint returning the newest published release.
-pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/dvoi-dev/painit/releases/latest";
+pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/DamavoiZ/painit/releases/latest";
 
 /// Environment variable a restarted instance reads to learn which process it
 /// replaces, so it can wait for that process to release the single-instance
@@ -563,19 +563,19 @@ mod tests {
   "assets": [
     {{
       "name": "painit-{version}-linux-x86_64.tar.gz",
-      "browser_download_url": "https://github.com/dvoi-dev/painit/releases/download/{tag}/painit-{version}-linux-x86_64.tar.gz"
+      "browser_download_url": "https://github.com/DamavoiZ/painit/releases/download/{tag}/painit-{version}-linux-x86_64.tar.gz"
     }},
     {{
       "name": "painit-{version}-linux-x86_64.tar.gz.sha256",
-      "browser_download_url": "https://github.com/dvoi-dev/painit/releases/download/{tag}/painit-{version}-linux-x86_64.tar.gz.sha256"
+      "browser_download_url": "https://github.com/DamavoiZ/painit/releases/download/{tag}/painit-{version}-linux-x86_64.tar.gz.sha256"
     }},
     {{
       "name": "painit-{version}-linux-x86_64.AppImage",
-      "browser_download_url": "https://github.com/dvoi-dev/painit/releases/download/{tag}/painit-{version}-linux-x86_64.AppImage"
+      "browser_download_url": "https://github.com/DamavoiZ/painit/releases/download/{tag}/painit-{version}-linux-x86_64.AppImage"
     }},
     {{
       "name": "painit-{version}-linux-x86_64.AppImage.sha256",
-      "browser_download_url": "https://github.com/dvoi-dev/painit/releases/download/{tag}/painit-{version}-linux-x86_64.AppImage.sha256"
+      "browser_download_url": "https://github.com/DamavoiZ/painit/releases/download/{tag}/painit-{version}-linux-x86_64.AppImage.sha256"
     }}
   ]
 }}"#
@@ -613,11 +613,11 @@ mod tests {
         assert_eq!(release.notes, "Faster startup and new Bases filters.");
         assert_eq!(
             release.asset_url,
-            "https://github.com/dvoi-dev/painit/releases/download/v0.13.0/painit-0.13.0-linux-x86_64.tar.gz"
+            "https://github.com/DamavoiZ/painit/releases/download/v0.13.0/painit-0.13.0-linux-x86_64.tar.gz"
         );
         assert_eq!(
             release.checksum_url,
-            "https://github.com/dvoi-dev/painit/releases/download/v0.13.0/painit-0.13.0-linux-x86_64.tar.gz.sha256"
+            "https://github.com/DamavoiZ/painit/releases/download/v0.13.0/painit-0.13.0-linux-x86_64.tar.gz.sha256"
         );
     }
 
@@ -627,11 +627,11 @@ mod tests {
             parse_release(&release_json("v0.13.0"), InstallKind::AppImage).expect("release");
         assert_eq!(
             release.asset_url,
-            "https://github.com/dvoi-dev/painit/releases/download/v0.13.0/painit-0.13.0-linux-x86_64.AppImage"
+            "https://github.com/DamavoiZ/painit/releases/download/v0.13.0/painit-0.13.0-linux-x86_64.AppImage"
         );
         assert_eq!(
             release.checksum_url,
-            "https://github.com/dvoi-dev/painit/releases/download/v0.13.0/painit-0.13.0-linux-x86_64.AppImage.sha256"
+            "https://github.com/DamavoiZ/painit/releases/download/v0.13.0/painit-0.13.0-linux-x86_64.AppImage.sha256"
         );
     }
 
