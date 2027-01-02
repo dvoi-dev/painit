@@ -31,7 +31,24 @@ for the feature set they cover.
      session cannot show, such as live plugin transforms and open-note state
    - Start no GPUI or display code on this path, so a missing display server
      cannot fail the command
-3. **Remote sync server and service.** Self-hosted, so a vault stays a folder
+3. **Canvas.** Extend, test, and improve the canvas view while the file stays
+   plain JSON Canvas that Obsidian opens.
+   - Edge labels: write, edit, and clear the label of an edge (today a label
+     written by another editor is only drawn)
+   - Group editing: ungroup a selection, and move cards into and out of a group
+     without leaving its frame behind
+   - Picture cards: show an image file card as the image instead of a text
+     placeholder
+   - Card actions: convert a text card to a note card, and jump from a note
+     card to its note
+   - Fix the save race the review left open: a disk check that read before a
+     save must not put the old canvas back
+   - More tests on the real interaction paths, not only state changes: drag,
+     resize, snap, marquee, connector drag, in-place text edit, undo and redo,
+     copy and paste, the conflict notice, and an export of a widely spread board
+   - Check on a display that large boards stay smooth while panning, zooming,
+     and dragging, and that export finishes without a stall
+4. **Remote sync server and service.** Self-hosted, so a vault stays a folder
    its owner controls; a service of its own, not cloud sync, and no accounts.
    It needs an ADR before the first crate boundary is fixed.
    - A sync service that stores a vault's files and serves them to clients over
@@ -44,23 +61,23 @@ for the feature set they cover.
      deletes, attachments, and PDF annotation sidecars
    - Packaging and a user guide page: run the service as a binary or container,
      and connect a vault to it
-4. **PDF annotations.** The follow-ups left open in
+5. **PDF annotations.** The follow-ups left open in
    [ADR-0013](adr/0013-pdf-annotation-sidecar.md).
    - Remove the annotation sidecar when the last annotation is deleted
    - Refresh annotations when the sidecar changes on disk
    - Move the sidecar when PDF files become renameable
    - Reconcile two windows that annotate the same PDF
-5. **Encryption.** The follow-ups left open in
+6. **Encryption.** The follow-ups left open in
    [ADR-0008](adr/0008-client-side-note-encryption.md).
    - Export and import the vault key, with optional recovery codes
    - Encrypt attachments and folders as a unit and hide them from the
      attachment list
-6. **Localized interface**, starting with German (English-only until then).
+7. **Localized interface**, starting with German (English-only until then).
    - German strings, once the features above exist
    - Other languages after German, if they are wanted
-7. **Windows and macOS packages** (Linux remains the primary focus first).
+8. **Windows and macOS packages** (Linux remains the primary focus first).
    - Build and package painit for Windows and macOS
    - Verify fractional HiDPI, IME input, and parity with Linux
      ([ADR-0002](adr/0002-desktop-gui-framework-selection.md))
-8. **Design update** (not allowed to work on until the owner allows it).
+9. **Design update** (not allowed to work on until the owner allows it).
    - Owner-approved design pass over the interface
