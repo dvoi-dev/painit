@@ -985,8 +985,14 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn refresh_preview_cache(&mut self) {
+    pub(super) fn refresh_preview_cache(&mut self, cx: &mut Context<Self>) {
         self.preview_cache
+            .retain(|note, _| self.session.note_revision(note) != 0);
+        self.markdown_transforms
+            .entries
+            .retain(|note, _| self.session.note_revision(note) != 0);
+        self.markdown_transforms
+            .pending
             .retain(|note, _| self.session.note_revision(note) != 0);
         let mut visible_notes = Vec::new();
         collect_preview_notes_for(
@@ -995,53 +1001,125 @@ impl WorkspaceView {
             &mut visible_notes,
         );
         let options = self.reading_options();
-        let plugins = self.session.plugin_generation();
+        let cache_key = self.session.cache_key();
+        let plugins = cache_key.plugin_generation;
+        let vault_epoch = cache_key.vault_epoch;
         let callouts = self.session.callout_registry();
         for note in visible_notes {
             let revision = self.session.note_revision(&note);
             if revision == 0 {
                 continue;
             }
-            let needs_parse = self.preview_cache.get(&note).is_none_or(|cached| {
-                cached.revision != revision
-                    || cached.options != options
-                    || cached.plugins != plugins
-                    || cached.parsed.callouts() != callouts.as_ref()
-            });
-            if needs_parse && let Some(content) = self.session.note_content(&note) {
-                let source_path = self
-                    .session
-                    .note_path(&note)
-                    .map(|path| path.as_str().to_owned());
-                let transformed = self.transformed_markdown(content, source_path.as_deref());
-                let parsed = parse_note_with_callouts(
-                    &transformed,
-                    options,
-                    std::sync::Arc::clone(&callouts),
-                );
-                self.preview_cache.insert(
-                    note,
-                    CachedPreview {
-                        revision,
-                        plugins,
-                        options,
-                        parsed,
-                    },
+            let source_path = self
+                .session
+                .note_path(&note)
+                .map(|path| path.as_str().to_owned());
+            let transform_key = MarkdownTransformKey {
+                vault_epoch,
+                plugin_generation: plugins,
+                note: note.clone(),
+                revision,
+                source_path: source_path.clone(),
+            };
+            let transformed = self
+                .markdown_transforms
+                .entries
+                .get(&note)
+                .filter(|cached| cached.key == transform_key)
+                .map(|cached| Arc::clone(&cached.transformed));
+            if transformed.is_none()
+                && self.markdown_transforms.pending.get(&note) != Some(&transform_key)
+                && let Some(content) = self.session.note_content(&note)
+            {
+                self.spawn_markdown_transform(
+                    transform_key.clone(),
+                    content.to_owned(),
+                    source_path.clone(),
+                    cx,
                 );
             }
+            let has_transform = transformed.is_some();
+            let needs_parse = self.preview_cache.get(&note).is_none_or(|cached| {
+                cached.vault_epoch != vault_epoch
+                    || cached.revision != revision
+                    || cached.plugins != plugins
+                    || cached.options != options
+                    || cached.parsed.callouts() != callouts.as_ref()
+                    || cached.source_path != source_path
+                    || (!cached.transformed && has_transform)
+            });
+            if !needs_parse {
+                continue;
+            }
+            let source = if has_transform {
+                transformed
+            } else {
+                self.session
+                    .note_content(&note)
+                    .map(|content| Arc::new(content.to_owned()))
+            };
+            let Some(source) = source else {
+                continue;
+            };
+            let parsed = parse_note_with_callouts(source.as_str(), options, Arc::clone(&callouts));
+            self.preview_cache.insert(
+                note,
+                CachedPreview {
+                    vault_epoch,
+                    revision,
+                    plugins,
+                    source_path,
+                    options,
+                    transformed: has_transform,
+                    parsed,
+                },
+            );
         }
+    }
+
+    /// Computes a note's plugin-transformed Markdown off the UI thread and
+    /// reparses visible previews once the result arrives.
+    fn spawn_markdown_transform(
+        &mut self,
+        key: MarkdownTransformKey,
+        source: String,
+        source_path: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let backend = Arc::clone(&self.backend);
+        self.markdown_transforms
+            .pending
+            .insert(key.note.clone(), key.clone());
+        let task = cx.background_spawn(async move {
+            let transformed =
+                transform_markdown_with(backend.as_ref(), &source, source_path.as_deref());
+            (key, transformed)
+        });
+        cx.spawn(async move |this, cx| {
+            let (key, transformed) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.markdown_transforms.pending.get(&key.note) != Some(&key) {
+                    return;
+                }
+                this.markdown_transforms.pending.remove(&key.note);
+                this.markdown_transforms.entries.insert(
+                    key.note.clone(),
+                    CachedMarkdownTransform {
+                        key,
+                        transformed: Arc::new(transformed),
+                    },
+                );
+                this.refresh_preview_cache(cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Applies enabled Wasm Markdown transforms to `source`, falling back to
     /// the original text when a plugin fails.
     pub(crate) fn transformed_markdown(&self, source: &str, source_path: Option<&str>) -> String {
-        let transformed = self
-            .backend
-            .transform_markdown(source)
-            .unwrap_or_else(|_| source.to_owned());
-        self.backend
-            .render_code_blocks(&transformed, source_path)
-            .unwrap_or(transformed)
+        transform_markdown_with(self.backend.as_ref(), source, source_path)
     }
 
     /// Applies Markdown transforms and code block renderers for `note`.
@@ -1070,4 +1148,19 @@ impl WorkspaceView {
             .map(|settings| ReadingOptions::from_app(&settings.app))
             .unwrap_or_default()
     }
+}
+
+/// Applies enabled Wasm Markdown transforms and code block renderers to
+/// `source`, falling back to the previous text when a plugin fails.
+pub(super) fn transform_markdown_with(
+    backend: &dyn UiBackend,
+    source: &str,
+    source_path: Option<&str>,
+) -> String {
+    let transformed = backend
+        .transform_markdown(source)
+        .unwrap_or_else(|_| source.to_owned());
+    backend
+        .render_code_blocks(&transformed, source_path)
+        .unwrap_or(transformed)
 }

@@ -72,7 +72,10 @@ pub(crate) struct MemoryBackend {
     pub(super) code_block_transform: Mutex<Option<String>>,
     pub(super) plugin_notices: Mutex<Vec<String>>,
     pub(super) plugin_command_checks: Mutex<BTreeMap<String, bool>>,
+    pub(super) plugin_command_check_calls: Mutex<Vec<(PluginId, CommandId, Option<String>)>>,
     pub(super) plugin_events: Mutex<Vec<(PluginId, UiEvent)>>,
+    pub(super) markdown_transform_calls: Mutex<usize>,
+    pub(super) code_block_transform_calls: Mutex<usize>,
     pub(super) native_clipboard: Mutex<NativeClipboard>,
     pub(super) fetched_html: Mutex<Option<String>>,
     pub(super) git_status: Mutex<Option<Result<Option<GitStatus>, String>>>,
@@ -189,6 +192,22 @@ impl MemoryBackend {
             .lock()
             .unwrap()
             .insert(command_id.to_owned(), available);
+    }
+
+    /// Returns the plugin command checks the backend has answered, with the
+    /// active path each was asked about.
+    pub(crate) fn plugin_command_check_calls(&self) -> Vec<(PluginId, CommandId, Option<String>)> {
+        self.plugin_command_check_calls.lock().unwrap().clone()
+    }
+
+    /// Returns how many times the backend applied the Markdown transform.
+    pub(crate) fn markdown_transform_calls(&self) -> usize {
+        *self.markdown_transform_calls.lock().unwrap()
+    }
+
+    /// Returns how many times the backend rendered plugin code blocks.
+    pub(crate) fn code_block_transform_calls(&self) -> usize {
+        *self.code_block_transform_calls.lock().unwrap()
     }
 
     /// Returns the plugin UI events the view has dispatched, in arrival order.
@@ -1077,10 +1096,15 @@ impl UiBackend for MemoryBackend {
 
     fn check_plugin_command(
         &self,
-        _id: &PluginId,
+        id: &PluginId,
         command: &CommandId,
-        _active_path: Option<&str>,
+        active_path: Option<&str>,
     ) -> Result<bool, BackendError> {
+        self.plugin_command_check_calls.lock().unwrap().push((
+            id.clone(),
+            command.clone(),
+            active_path.map(str::to_owned),
+        ));
         Ok(self
             .plugin_command_checks
             .lock()
@@ -1131,6 +1155,7 @@ impl UiBackend for MemoryBackend {
     }
 
     fn transform_markdown(&self, source: &str) -> Result<String, BackendError> {
+        *self.markdown_transform_calls.lock().unwrap() += 1;
         Ok(self
             .markdown_transform
             .lock()
@@ -1144,6 +1169,7 @@ impl UiBackend for MemoryBackend {
         source: &str,
         _source_path: Option<&str>,
     ) -> Result<String, BackendError> {
+        *self.code_block_transform_calls.lock().unwrap() += 1;
         Ok(self
             .code_block_transform
             .lock()

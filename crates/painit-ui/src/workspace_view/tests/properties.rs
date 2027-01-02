@@ -406,7 +406,7 @@ fn preview_parses_wasm_transformed_markdown_and_cache_tracks_plugins(
     let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n\noriginal\n")]);
     let alpha = NoteId::new("alpha.md").expect("alpha");
     memory.set_markdown_transform(Some("# Alpha\n\nsee[^p]\n\n[^p]: transformed\n"));
-    view.update(cx, |view, _cx| {
+    view.update(cx, |view, cx| {
         let tab = view
             .session
             .workspace()
@@ -418,7 +418,10 @@ fn preview_parses_wasm_transformed_markdown_and_cache_tracks_plugins(
             .tab_mut(tab)
             .expect("alpha tab")
             .set_view(ViewMode::Preview);
-        view.refresh_preview_cache();
+        view.refresh_preview_cache(cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
         let parsed = &view
             .preview_cache
             .get(&alpha)
@@ -431,10 +434,15 @@ fn preview_parses_wasm_transformed_markdown_and_cache_tracks_plugins(
                 .any(|summary| summary.text.contains("transformed")),
             "transformed Markdown should reach the preview: {summaries:?}"
         );
+    });
 
-        memory.set_markdown_transform(Some("# Alpha\n\nsee[^p]\n\n[^p]: updated\n"));
+    memory.set_markdown_transform(Some("# Alpha\n\nsee[^p]\n\n[^p]: updated\n"));
+    view.update(cx, |view, cx| {
         view.session.apply_plugin_catalog(PluginCatalog::default());
-        view.refresh_preview_cache();
+        view.refresh_preview_cache(cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
         let parsed = &view
             .preview_cache
             .get(&alpha)
@@ -456,7 +464,7 @@ fn preview_applies_wasm_code_block_renderers(cx: &mut gpui::TestAppContext) {
 
     let (memory, view) = workspace_with(cx, &[("alpha.md", "```sample\nraw\n```\n")]);
     let alpha = NoteId::new("alpha.md").expect("alpha");
-    view.update(cx, |view, _cx| {
+    view.update(cx, |view, cx| {
         let tab = view
             .session
             .workspace()
@@ -470,7 +478,10 @@ fn preview_applies_wasm_code_block_renderers(cx: &mut gpui::TestAppContext) {
             .set_view(ViewMode::Preview);
         memory
             .set_code_block_transform(Some("# Alpha\n\nsee[^cb]\n\n[^cb]: code block rendered\n"));
-        view.refresh_preview_cache();
+        view.refresh_preview_cache(cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
         let summaries = view
             .preview_cache
             .get(&alpha)
@@ -483,9 +494,14 @@ fn preview_applies_wasm_code_block_renderers(cx: &mut gpui::TestAppContext) {
                 .any(|summary| summary.text.contains("code block rendered")),
             "{summaries:?}"
         );
-        memory.set_code_block_transform(None);
+    });
+    memory.set_code_block_transform(None);
+    view.update(cx, |view, cx| {
         view.session.apply_plugin_catalog(PluginCatalog::default());
-        view.refresh_preview_cache();
+        view.refresh_preview_cache(cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| {
         let summaries = view
             .preview_cache
             .get(&alpha)
@@ -667,4 +683,241 @@ fn a_pdf_quote_goes_to_the_active_or_last_markdown_note(cx: &mut gpui::TestAppCo
         );
         assert_eq!(view.status, "Inserted quote into alpha");
     });
+}
+
+#[gpui::test]
+fn preview_transform_cache_is_keyed_by_revision_and_plugin_generation(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::backend::PluginCatalog;
+
+    let (memory, view) = workspace_with(cx, &[("alpha.md", "# Alpha\n\noriginal\n")]);
+    let alpha = NoteId::new("alpha.md").expect("alpha");
+    memory.set_markdown_transform(Some("# Alpha\n\nsee[^p]\n\n[^p]: cached\n"));
+    view.update(cx, |view, cx| {
+        let tab = view
+            .session
+            .workspace()
+            .focused_tab()
+            .expect("alpha tab")
+            .id();
+        view.session
+            .workspace_mut()
+            .tab_mut(tab)
+            .expect("alpha tab")
+            .set_view(ViewMode::Preview);
+        view.refresh_preview_cache(cx);
+        assert!(
+            view.markdown_transforms.pending.contains_key(&alpha),
+            "a changed note starts a background transform"
+        );
+    });
+    assert_eq!(
+        memory.markdown_transform_calls(),
+        0,
+        "the UI thread must not transform Markdown"
+    );
+    cx.run_until_parked();
+    assert_eq!(memory.markdown_transform_calls(), 1);
+    assert_eq!(memory.code_block_transform_calls(), 1);
+    view.read_with(cx, |view, _| {
+        let parsed = &view
+            .preview_cache
+            .get(&alpha)
+            .expect("cached preview")
+            .parsed;
+        assert!(
+            parsed
+                .footnote_summaries()
+                .iter()
+                .any(|summary| summary.text.contains("cached"))
+        );
+    });
+
+    // An unchanged note revision and plugin catalog reuse the cached transform.
+    view.update(cx, |view, cx| {
+        view.refresh_preview_cache(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(memory.markdown_transform_calls(), 1);
+    assert_eq!(memory.code_block_transform_calls(), 1);
+
+    // A plugin catalog change asks the backend again.
+    memory.set_markdown_transform(Some("# Alpha\n\nsee[^p]\n\n[^p]: regenerated\n"));
+    view.update(cx, |view, cx| {
+        view.session.apply_plugin_catalog(PluginCatalog::default());
+        view.refresh_preview_cache(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(memory.markdown_transform_calls(), 2);
+    assert_eq!(memory.code_block_transform_calls(), 2);
+    view.read_with(cx, |view, _| {
+        let parsed = &view
+            .preview_cache
+            .get(&alpha)
+            .expect("cached preview")
+            .parsed;
+        assert!(
+            parsed
+                .footnote_summaries()
+                .iter()
+                .any(|summary| summary.text.contains("regenerated"))
+        );
+    });
+
+    // A new note revision asks again too.
+    memory.set_markdown_transform(Some("# Alpha\n\nsee[^p]\n\n[^p]: revised\n"));
+    view.update(cx, |view, cx| {
+        view.session.ensure_draft(&alpha);
+        view.session
+            .set_note_content(&alpha, "# Alpha\n\nchanged\n".to_owned());
+        view.refresh_preview_cache(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(memory.markdown_transform_calls(), 3);
+    view.read_with(cx, |view, _| {
+        let parsed = &view
+            .preview_cache
+            .get(&alpha)
+            .expect("cached preview")
+            .parsed;
+        assert!(
+            parsed
+                .footnote_summaries()
+                .iter()
+                .any(|summary| summary.text.contains("revised"))
+        );
+    });
+}
+
+#[gpui::test]
+fn command_palette_checks_plugin_commands_in_the_background(cx: &mut gpui::TestAppContext) {
+    use std::sync::Arc;
+
+    use gpui::AppContext as _;
+    use painit_core::{CapabilitySet, CommandId};
+
+    use crate::backend::{
+        PluginCatalog, PluginCommand, PluginSummary, PluginTier, UiBackend, VaultSettings,
+    };
+    use crate::session::test_support::session_with;
+    use crate::workspace_view::{PaletteMode, WorkspaceView};
+
+    let (memory, mut session) = session_with(
+        &[("alpha.md", "# Alpha\n"), ("beta.md", "# Beta\n")],
+        VaultSettings::default(),
+    );
+    memory.disable_watcher();
+    let plugin_id = PluginId::new("com.example.sample").expect("valid plugin id");
+    let greet = CommandId::scoped(&plugin_id, "greet").expect("valid command id");
+    let off = CommandId::scoped(&plugin_id, "off").expect("valid command id");
+    memory.set_plugin_command_check(off.as_str(), false);
+    session.apply_plugin_catalog(PluginCatalog {
+        plugins: vec![PluginSummary {
+            id: plugin_id.clone(),
+            name: "Sample".to_owned(),
+            version: "1.0.0".to_owned(),
+            tier: PluginTier::Wasm,
+            kind: Some("component.wasm".to_owned()),
+            description: None,
+            capabilities: CapabilitySet::new([painit_core::Capability::CommandsRegister]),
+            enabled: true,
+            needs_permission: false,
+            commands: vec![
+                PluginCommand {
+                    id: greet,
+                    title: "Greet".to_owned(),
+                },
+                PluginCommand {
+                    id: off,
+                    title: "Off".to_owned(),
+                },
+            ],
+            details: Vec::new(),
+            diagnostics: Vec::new(),
+        }],
+        diagnostics: Vec::new(),
+    });
+    let alpha = NoteId::new("alpha.md").expect("alpha");
+    let _tab = session.open_note(alpha).expect("open alpha");
+    let backend: Arc<dyn UiBackend> = memory.clone();
+    let view = cx.new(|cx| {
+        let mut view = WorkspaceView::new(cx, backend);
+        view.session = session;
+        view.overlay = Overlay::None;
+        view
+    });
+    view.update(cx, |view, cx| {
+        view.open_palette(PaletteMode::Commands, cx);
+        let entries = view.ensure_palette_entries(cx).to_vec();
+        let titles: Vec<&str> = entries.iter().map(|entry| entry.title.as_str()).collect();
+        assert!(titles.contains(&"Greet"), "{titles:?}");
+        assert!(
+            titles.contains(&"Off"),
+            "commands stay visible while the background check runs: {titles:?}"
+        );
+        assert!(view.palette_cache.command_availability_pending.is_some());
+    });
+    assert!(
+        memory.plugin_command_check_calls().is_empty(),
+        "the UI thread must not check plugin commands"
+    );
+    cx.run_until_parked();
+    let calls = memory.plugin_command_check_calls();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        calls
+            .iter()
+            .all(|(_, _, path)| path.as_deref() == Some("alpha.md")),
+        "{calls:?}"
+    );
+    view.read_with(cx, |view, _| {
+        assert!(view.palette_cache.command_availability_pending.is_none());
+        assert_eq!(
+            view.palette_cache
+                .command_availability
+                .as_ref()
+                .expect("availability")
+                .key
+                .active_path
+                .as_deref(),
+            Some("alpha.md")
+        );
+    });
+    view.update(cx, |view, cx| {
+        let entries = view.ensure_palette_entries(cx).to_vec();
+        let titles: Vec<&str> = entries.iter().map(|entry| entry.title.as_str()).collect();
+        assert!(titles.contains(&"Greet"), "{titles:?}");
+        assert!(!titles.contains(&"Off"), "{titles:?}");
+        view.palette_input
+            .update(cx, |input, cx| input.set_content("greet", cx));
+        let entries = view.ensure_palette_entries(cx).to_vec();
+        assert!(entries.iter().any(|entry| entry.title == "Greet"));
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        memory.plugin_command_check_calls().len(),
+        2,
+        "cached availability is reused across query changes"
+    );
+
+    // A new active note path asks about that path in the background.
+    let beta = NoteId::new("beta.md").expect("beta");
+    view.update(cx, |view, cx| {
+        view.overlay = Overlay::None;
+        view.open_note(beta, cx);
+        view.open_palette(PaletteMode::Commands, cx);
+        let _ = view.ensure_palette_entries(cx).to_vec();
+        assert!(view.palette_cache.command_availability_pending.is_some());
+    });
+    assert_eq!(memory.plugin_command_check_calls().len(), 2);
+    cx.run_until_parked();
+    let calls = memory.plugin_command_check_calls();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(
+        calls[2..]
+            .iter()
+            .all(|(_, _, path)| path.as_deref() == Some("beta.md")),
+        "{calls:?}"
+    );
 }

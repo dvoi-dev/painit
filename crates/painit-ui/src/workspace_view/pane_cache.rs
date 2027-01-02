@@ -1,6 +1,6 @@
 //! Cached contents of the sidebar panes and the keys that make them stale.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 

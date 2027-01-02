@@ -1,5 +1,15 @@
 use super::*;
 
+/// Where plugin command availability comes from while the palette is built.
+enum CommandAvailabilitySource<'a> {
+    /// The background check finished for the current vault and active path.
+    Cached(&'a PluginCommandAvailability),
+    /// The background check is still running; keep plugin commands visible.
+    Pending,
+    /// Callers without a context, such as tests, ask the backend directly.
+    Synchronous,
+}
+
 impl WorkspaceView {
     pub(super) fn open_palette(&mut self, mode: PaletteMode, cx: &mut Context<Self>) {
         if self.block_for_overlay(cx) {
@@ -36,7 +46,7 @@ impl WorkspaceView {
         }
     }
 
-    pub(super) fn ensure_palette_entries(&mut self, cx: &Context<Self>) -> &[PaletteEntry] {
+    pub(super) fn ensure_palette_entries(&mut self, cx: &mut Context<Self>) -> &[PaletteEntry] {
         let mode = match self.overlay {
             Overlay::Palette(mode) => mode,
             _ => {
@@ -51,8 +61,22 @@ impl WorkspaceView {
             mode,
             query,
         };
+        if mode == PaletteMode::Commands {
+            self.sync_command_availability(cx);
+        }
         if self.palette_cache.key.as_ref() != Some(&key) {
-            let entries = self.build_palette_entries(mode, &key.query);
+            let entries = match (mode, self.current_command_availability()) {
+                (PaletteMode::Commands, Some(availability)) => self.build_palette_entries_with(
+                    mode,
+                    &key.query,
+                    CommandAvailabilitySource::Cached(availability.as_ref()),
+                ),
+                _ => self.build_palette_entries_with(
+                    mode,
+                    &key.query,
+                    CommandAvailabilitySource::Pending,
+                ),
+            };
             self.palette_cache.key = Some(key);
             self.palette_cache.entries = entries;
         }
@@ -63,6 +87,22 @@ impl WorkspaceView {
         &self,
         mode: PaletteMode,
         query: &str,
+    ) -> Vec<PaletteEntry> {
+        if let Some(availability) = self.current_command_availability() {
+            return self.build_palette_entries_with(
+                mode,
+                query,
+                CommandAvailabilitySource::Cached(availability.as_ref()),
+            );
+        }
+        self.build_palette_entries_with(mode, query, CommandAvailabilitySource::Synchronous)
+    }
+
+    fn build_palette_entries_with(
+        &self,
+        mode: PaletteMode,
+        query: &str,
+        commands: CommandAvailabilitySource<'_>,
     ) -> Vec<PaletteEntry> {
         match mode {
             PaletteMode::Notes => self
@@ -120,6 +160,11 @@ impl WorkspaceView {
                         })
                     })
                     .collect();
+                let active_path = self
+                    .session
+                    .active_note()
+                    .and_then(|note| self.session.note_path(note))
+                    .map(|path| path.as_str().to_owned());
                 for plugin in self
                     .session
                     .plugins()
@@ -127,17 +172,24 @@ impl WorkspaceView {
                     .iter()
                     .filter(|plugin| plugin.enabled)
                 {
-                    let active_path = self
-                        .session
-                        .active_note()
-                        .and_then(|note| self.session.note_path(note))
-                        .map(|path| path.as_str().to_owned());
                     for command in &plugin.commands {
-                        if !self
-                            .backend
-                            .check_plugin_command(&plugin.id, &command.id, active_path.as_deref())
-                            .unwrap_or(true)
-                        {
+                        let available = match &commands {
+                            CommandAvailabilitySource::Cached(availability) => availability
+                                .get(&plugin.id)
+                                .and_then(|plugin_commands| plugin_commands.get(&command.id))
+                                .copied()
+                                .unwrap_or(true),
+                            CommandAvailabilitySource::Pending => true,
+                            CommandAvailabilitySource::Synchronous => self
+                                .backend
+                                .check_plugin_command(
+                                    &plugin.id,
+                                    &command.id,
+                                    active_path.as_deref(),
+                                )
+                                .unwrap_or(true),
+                        };
+                        if !available {
                             continue;
                         }
                         let command_id = command.id.as_str().to_owned();
@@ -158,6 +210,94 @@ impl WorkspaceView {
                 rank_command_entries(query, entries, &pinned, &self.recent_commands)
             }
         }
+    }
+
+    /// Identifies the vault, plugin catalog, and active note path that plugin
+    /// command availability depends on.
+    fn command_availability_key(&self) -> PluginCommandAvailabilityKey {
+        let active_path = self
+            .session
+            .active_note()
+            .and_then(|note| self.session.note_path(note))
+            .map(|path| path.as_str().to_owned());
+        let cache_key = self.session.cache_key();
+        PluginCommandAvailabilityKey {
+            vault_epoch: cache_key.vault_epoch,
+            plugin_generation: cache_key.plugin_generation,
+            active_path,
+        }
+    }
+
+    fn current_command_availability(&self) -> Option<Arc<PluginCommandAvailability>> {
+        let key = self.command_availability_key();
+        self.palette_cache
+            .command_availability
+            .as_ref()
+            .filter(|cached| cached.key == key)
+            .map(|cached| Arc::clone(&cached.availability))
+    }
+
+    /// Starts a background check when the cached availability is missing or
+    /// was computed for another vault, plugin generation, or active path.
+    fn sync_command_availability(&mut self, cx: &mut Context<Self>) {
+        let key = self.command_availability_key();
+        let current = self
+            .palette_cache
+            .command_availability
+            .as_ref()
+            .is_some_and(|cached| cached.key == key);
+        if current || self.palette_cache.command_availability_pending.as_ref() == Some(&key) {
+            return;
+        }
+        self.palette_cache.key = None;
+        let commands: Vec<(PluginId, CommandId)> = self
+            .session
+            .plugins()
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.enabled)
+            .flat_map(|plugin| {
+                plugin
+                    .commands
+                    .iter()
+                    .map(move |command| (plugin.id.clone(), command.id.clone()))
+            })
+            .collect();
+        let active_path = key.active_path.clone();
+        let backend = Arc::clone(&self.backend);
+        self.palette_cache.command_availability_pending = Some(key.clone());
+        let task = cx.background_spawn(async move {
+            let mut availability = PluginCommandAvailability::new();
+            for (plugin, command) in commands {
+                let available = backend
+                    .check_plugin_command(&plugin, &command, active_path.as_deref())
+                    .unwrap_or(true);
+                availability
+                    .entry(plugin)
+                    .or_default()
+                    .insert(command, available);
+            }
+            (key, availability)
+        });
+        cx.spawn(async move |this, cx| {
+            let (key, availability) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.palette_cache.command_availability_pending.as_ref() != Some(&key) {
+                    return;
+                }
+                this.palette_cache.command_availability_pending = None;
+                this.palette_cache.command_availability = Some(CachedCommandAvailability {
+                    key,
+                    availability: Arc::new(availability),
+                });
+                this.palette_cache.key = None;
+                if matches!(this.overlay, Overlay::Palette(PaletteMode::Commands)) {
+                    let _ = this.ensure_palette_entries(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn execute_palette_selection(&mut self, cx: &mut Context<Self>) {

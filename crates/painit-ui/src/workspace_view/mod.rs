@@ -184,10 +184,12 @@ use helpers::{
 };
 use page_preview::{PagePreview, PagePreviewTarget};
 use pane_cache::{
-    BacklinkCacheKey, BacklinkGroupsKey, BacklinkTimes, CachedPreview, CalendarCacheKey,
-    DocBacklinkCache, DocBacklinkCacheKey, FileTreeCacheKey, FileTreeRow, FootnoteCacheKey,
-    IndexCacheKey, MarkdownTransformCache, MentionCache, MentionCacheKey, PaletteCache,
-    PaletteCacheKey, PaneDocument, PanelState, SearchCacheKey, SidebarCache, SidebarJobSnapshot,
+    BacklinkCacheKey, BacklinkGroupsKey, BacklinkTimes, CachedCommandAvailability,
+    CachedMarkdownTransform, CachedPreview, CalendarCacheKey, DocBacklinkCache,
+    DocBacklinkCacheKey, FileTreeCacheKey, FileTreeRow, FootnoteCacheKey, IndexCacheKey,
+    MarkdownTransformCache, MarkdownTransformKey, MentionCache, MentionCacheKey, PaletteCache,
+    PaletteCacheKey, PaneDocument, PanelState, PluginCommandAvailability,
+    PluginCommandAvailabilityKey, SearchCacheKey, SidebarCache, SidebarJobSnapshot,
     StatusStatistics,
 };
 use pane_options::{BacklinkPaneState, DocBacklinkState};
@@ -1634,7 +1636,7 @@ impl Render for WorkspaceView {
             if self.right_visible && self.note_pane == NotePane::Outline {
                 self.track_active_heading(cx);
             }
-            self.refresh_preview_cache();
+            self.refresh_preview_cache(cx);
             self.refresh_status_statistics();
             self.refresh_page_preview(cx);
         }

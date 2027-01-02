@@ -476,7 +476,7 @@ impl WorkspaceView {
                 });
                 self.page_preview_editor
                     .update(cx, |area, cx| area.set_callouts(callouts, cx));
-                self.refresh_preview_cache();
+                self.refresh_preview_cache(cx);
                 self.status = message.to_owned();
             }
             Err(error) => self.status = format!("Could not save callouts: {error}"),
