@@ -19,6 +19,32 @@ fn load_canvas(path: &Path) -> (Canvas, Option<String>, String) {
     }
 }
 
+/// Loads `text` into the shared card editor with no history of its own, caret
+/// at the end.
+///
+/// The editor is one instance shared by every card and group label, so a kept
+/// undo history would let Ctrl+Z in one card bring back the text of the card
+/// edited before it, which `Changed` then writes into the open card.
+fn load_editor_text(editor: &mut TextArea, text: &str, cx: &mut Context<TextArea>) {
+    editor.load_content(text, cx);
+    let end = end_position(editor.content());
+    editor.set_cursor_position(end, cx);
+}
+
+/// The caret position just past the last character of `text`.
+fn end_position(text: &str) -> painit_core::CursorPosition {
+    let mut position = painit_core::CursorPosition { line: 1, column: 1 };
+    for character in text.chars() {
+        if character == '\n' {
+            position.line = position.line.saturating_add(1);
+            position.column = 1;
+        } else {
+            position.column = position.column.saturating_add(1);
+        }
+    }
+    position
+}
+
 impl CanvasView {
     /// Opens the canvas at `path`, resolving a relative path against the vault.
     pub fn new(cx: &mut Context<Self>, path: PathBuf, files: VaultFiles) -> Self {
@@ -556,7 +582,7 @@ impl CanvasView {
         self.editing = Some(EditMode::Text(id.to_owned()));
         self.scene.selection = Selection::only_node(id);
         self.editor.update(cx, |editor, cx| {
-            editor.set_content(text, cx);
+            load_editor_text(editor, &text, cx);
         });
         cx.notify();
     }
@@ -578,7 +604,7 @@ impl CanvasView {
         self.editing = Some(EditMode::GroupLabel(id.to_owned()));
         self.scene.selection = Selection::only_node(id);
         self.editor.update(cx, |editor, cx| {
-            editor.set_content(label, cx);
+            load_editor_text(editor, &label, cx);
         });
         cx.notify();
     }

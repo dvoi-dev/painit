@@ -433,3 +433,22 @@ fn the_canvas_shows_what_the_pointer_can_do(cx: &mut TestAppContext) {
     draw(visual);
     assert_eq!(cursor_style(visual).as_deref(), Some("PointingHand"));
 }
+
+#[gpui::test]
+fn probe_undo_does_not_bring_back_other_card(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let board = BOARD.replace(
+        "\"height\":120,\"text\":\"\"",
+        "\"height\":120,\"text\":\"AAA\"",
+    );
+    let (view, visual) = open(cx, directory.path(), &board);
+    let a = at(&view, visual, 130.0, 60.0);
+    double_click(visual, a);
+    assert_eq!(node_text(&view, visual, "a"), "AAA");
+    keys(visual, "escape");
+    let b = at(&view, visual, 530.0, 60.0);
+    double_click(visual, b);
+    assert!(editor_has_focus(&view, visual));
+    keys(visual, "ctrl-z");
+    assert_eq!(node_text(&view, visual, "b"), "B");
+}
