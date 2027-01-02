@@ -154,7 +154,7 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
             Ok(Value::Str(match pattern {
                 Pattern::Regexp(re) => match compile(re) {
                     Some(r) => {
-                        let limit = if re.flags.contains('g') { 0 } else { 1 };
+                        let limit = usize::from(!re.flags.contains('g'));
                         let mut matches = 0;
                         for found in r.find_iter(text) {
                             found.map_err(regex_failed)?;

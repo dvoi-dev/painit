@@ -237,6 +237,7 @@ impl WorkspaceView {
         true
     }
 
+    #[cfg(test)]
     #[allow(
         clippy::cognitive_complexity,
         reason = "One cache refresh coordinates the Files, Search, Tags, Bookmarks and Calendar panes"

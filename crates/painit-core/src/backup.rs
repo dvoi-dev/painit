@@ -197,7 +197,9 @@ pub fn validate_entry_path(path: &str) -> Result<(), BackupError> {
     }
     if path.split('/').next().is_some_and(|first| {
         let bytes = first.as_bytes();
-        bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+        bytes.len() >= 2
+            && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(1) == Some(&b':')
     }) {
         return refuse("path must not start with a drive letter");
     }

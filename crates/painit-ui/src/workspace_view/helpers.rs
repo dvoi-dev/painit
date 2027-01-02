@@ -37,6 +37,7 @@ pub(super) fn collect_text_inputs(
 }
 
 /// Collects every note currently displayed in a preview or unfocused split pane.
+#[cfg(test)]
 pub(super) fn collect_preview_notes(workspace: &Workspace, out: &mut Vec<NoteId>) {
     collect_preview_notes_for(workspace, false, out);
 }
