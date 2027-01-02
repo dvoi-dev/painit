@@ -10,6 +10,7 @@ use std::borrow::Cow;
 use serde::{Deserialize, Serialize};
 
 use crate::frontmatter::{Frontmatter, parse_yaml, split_document};
+use crate::text::{fence, lists};
 
 mod inline;
 
@@ -564,12 +565,28 @@ impl Document {
                     }
                 });
 
+        let mut links = Vec::new();
+        if let Some(yaml) = split.frontmatter {
+            let mut scanned = Vec::new();
+            for (index, raw_line) in yaml.split('\n').enumerate() {
+                let line_number =
+                    u32::try_from(index).map_or(u32::MAX, |offset| 2_u32.saturating_add(offset));
+                let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+                scanned.clear();
+                scan_links_into(line, line, line_number, &mut scanned);
+                for mut parsed in scanned.drain(..) {
+                    warnings.append(&mut parsed.warnings);
+                    links.push(parsed.link);
+                }
+            }
+        }
+
         let mut scanner = BodyScanner::new(warnings);
         scanner.scan_body(split.body, split.body_first_line, split.bom_bytes);
 
         let BodyScanner {
             headings,
-            links,
+            links: body_links,
             inline_tags,
             block_ids,
             callouts,
@@ -578,6 +595,7 @@ impl Document {
             warnings,
             ..
         } = scanner;
+        links.extend(body_links);
 
         let tags = merge_tags(&inline_tags, &frontmatter);
         let title = frontmatter
@@ -607,12 +625,16 @@ impl Document {
     }
 
     /// Finds a heading by name, ignoring ASCII case.
+    ///
+    /// Both sides are compared in the link-safe form [`link_safe_heading`]
+    /// gives them, so a heading containing a wikilink or a pipe is still found
+    /// by the link that names it.
     #[must_use]
     pub fn find_heading(&self, name: &str) -> Option<&Heading> {
-        let needle = name.trim();
+        let needle = link_safe_heading(name);
         self.headings
             .iter()
-            .find(|heading| heading.text.trim().eq_ignore_ascii_case(needle))
+            .find(|heading| link_safe_heading(&heading.text).eq_ignore_ascii_case(&needle))
     }
 
     /// Returns whether the document declares a tag, ignoring case.
@@ -623,6 +645,48 @@ impl Document {
             .iter()
             .any(|candidate| candidate.name.to_lowercase() == needle)
     }
+}
+
+/// The text a heading can be written as in a `[[Note#Heading]]` link.
+///
+/// A wikilink inside the heading becomes its display text, link delimiters
+/// and heading syntax become spaces, and whitespace is collapsed.
+#[must_use]
+pub fn link_safe_heading(heading: &str) -> String {
+    let mut unwrapped = String::with_capacity(heading.len());
+    let mut rest = heading;
+    while let Some(start) = rest.find("[[") {
+        unwrapped.push_str(rest.get(..start).unwrap_or_default());
+        let after = rest.get(start + 2..).unwrap_or_default();
+        let Some(end) = after.find("]]") else {
+            unwrapped.push_str(rest.get(start..).unwrap_or_default());
+            rest = "";
+            break;
+        };
+        let parts = parse_wikilink_body(after.get(..end).unwrap_or_default());
+        if let Some(alias) = parts.alias {
+            unwrapped.push_str(&alias);
+        } else {
+            unwrapped.push_str(&parts.target);
+        }
+        rest = after.get(end + 2..).unwrap_or_default();
+    }
+    unwrapped.push_str(rest);
+
+    let mut out = String::with_capacity(unwrapped.len());
+    let mut pending_space = false;
+    for character in unwrapped.chars() {
+        if matches!(character, '|' | '#' | '^' | '[' | ']') || character.is_whitespace() {
+            pending_space = !out.is_empty();
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(character);
+        }
+    }
+    out
 }
 
 /// Where a line stands relative to an open `%%` block comment.
@@ -744,50 +808,98 @@ fn is_thematic_break(text: &str) -> bool {
     count >= 3
 }
 
-/// Mutable state for one pass over a note body.
-/// Fenced code block marker.
+/// An open fenced code block: its marker, run length, quote depth and column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Fence {
+struct OpenFence {
     marker: u8,
     len: usize,
+    quotes: usize,
+    column: usize,
 }
 
-impl Fence {
-    /// Returns the fence marker character.
-    const fn marker(self) -> u8 {
-        self.marker
+/// Fenced and indented code state from line to line, including fences inside
+/// blockquotes, callouts and list items.
+#[derive(Debug)]
+pub(crate) struct FenceState {
+    open: Option<OpenFence>,
+    /// Content column of the list item the current line may continue.
+    list: usize,
+    /// Whether an indented line here starts or continues indented code.
+    may_indent: bool,
+}
+
+impl Default for FenceState {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
-/// Fenced code state from line to line, including fences inside blockquotes
-/// and callouts.
-#[derive(Debug, Default)]
-pub(crate) struct FenceState {
-    /// The open fence and the number of quote markers around it.
-    open: Option<(usize, Fence)>,
-}
-
 impl FenceState {
+    const fn new() -> Self {
+        Self {
+            open: None,
+            list: 0,
+            may_indent: true,
+        }
+    }
+
     const fn is_open(&self) -> bool {
         self.open.is_some()
     }
 
-    /// Returns whether `line` is a fence delimiter or fenced content.
+    /// Returns whether `line` is a fence delimiter, fenced content, or
+    /// indented code.
     pub(crate) fn consumes(&mut self, line: &str) -> bool {
-        if let Some((depth, fence)) = self.open {
-            let (found, rest) = strip_quote_markers(line, depth);
-            if found == depth {
-                if closes_fence(rest, fence) {
+        if let Some(open) = self.open {
+            let (depth, rest) = strip_quote_markers(line, open.quotes);
+            if depth == open.quotes {
+                let (column, rest) = leading_indent(rest);
+                let run = rest.bytes().take_while(|byte| *byte == open.marker).count();
+                if column <= open.column.saturating_add(MAX_HEADING_INDENT)
+                    && run >= open.len
+                    && rest.get(run..).is_some_and(|tail| tail.trim().is_empty())
+                {
                     self.open = None;
+                    self.may_indent = true;
                 }
                 return true;
             }
             // The quote ended, and the fence with it.
             self.open = None;
         }
-        let (depth, rest) = strip_quote_markers(line, usize::MAX);
-        self.open = fence_start(rest).map(|fence| (depth, fence));
-        self.is_open()
+        let (quotes, rest) = strip_quote_markers(line, usize::MAX);
+        let (column, rest) = leading_indent(rest);
+        if rest.is_empty() {
+            self.may_indent = true;
+            return false;
+        }
+        if column < self.list {
+            self.list = 0;
+        }
+        if self.may_indent && column >= self.list.saturating_add(4) {
+            return true;
+        }
+        self.may_indent = false;
+        let prefix = lists::parse_prefix(rest);
+        let (column, rest) = if prefix.marker.is_some() {
+            self.list = column.saturating_add(prefix.content);
+            let cut = prefix.content.min(rest.len());
+            (self.list, rest.get(cut..).unwrap_or(""))
+        } else if column > self.list.saturating_add(MAX_HEADING_INDENT) {
+            return false;
+        } else {
+            (column, rest)
+        };
+        if let Some((marker, len)) = fence::fence_marker(rest) {
+            self.open = Some(OpenFence {
+                marker,
+                len,
+                quotes,
+                column,
+            });
+            return true;
+        }
+        false
     }
 }
 
@@ -807,42 +919,6 @@ fn strip_quote_markers(line: &str, max: usize) -> (usize, &str) {
         depth += 1;
     }
     (depth, rest)
-}
-
-/// Detects the opening line of a fenced code block.
-fn fence_start(line: &str) -> Option<Fence> {
-    let (indent, trimmed) = leading_indent(line);
-    if indent > MAX_HEADING_INDENT {
-        return None;
-    }
-    let marker = *trimmed.as_bytes().first()?;
-    if marker != b'`' && marker != b'~' {
-        return None;
-    }
-    let len = trimmed.bytes().take_while(|byte| *byte == marker).count();
-    if len < 3 {
-        return None;
-    }
-    // CommonMark forbids backticks in the info string of a backtick fence;
-    // such a line is inline code with an unclosed run instead.
-    if marker == b'`' && trimmed.get(len..).is_some_and(|rest| rest.contains('`')) {
-        return None;
-    }
-    Some(Fence { marker, len })
-}
-
-/// Returns whether `line` closes `fence`.
-fn closes_fence(line: &str, fence: Fence) -> bool {
-    let (indent, trimmed) = leading_indent(line);
-    if indent > MAX_HEADING_INDENT {
-        return false;
-    }
-    let marker = fence.marker();
-    let len = trimmed.bytes().take_while(|byte| *byte == marker).count();
-    len >= fence.len
-        && trimmed
-            .get(len..)
-            .is_some_and(|rest| rest.trim().is_empty())
 }
 
 struct BodyScanner {
@@ -879,7 +955,7 @@ impl BodyScanner {
             highlights: Vec::new(),
             comments: Vec::new(),
             warnings,
-            fences: FenceState { open: None },
+            fences: FenceState::new(),
             block_comment: None,
             context: BlockContext::new(),
             scanned: Vec::new(),

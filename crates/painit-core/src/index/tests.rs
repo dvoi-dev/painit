@@ -54,6 +54,46 @@ fn links_and_backlinks_are_indexed() {
 }
 
 #[test]
+fn alias_links_resolve_like_a_full_rebuild() {
+    use crate::index_cache::{CachedNote, FileFingerprint};
+
+    let samples = [
+        ("a.md", "---\naliases: [Foo]\n---\n"),
+        ("long/path/name.md", "---\naliases: [Foo]\n---\n[[Foo]]\n"),
+    ];
+    let mut index = VaultIndex::new();
+    let mut cached_entries = Vec::new();
+    let mut contents = super::FxHashMap::default();
+    for (raw_path, source) in samples {
+        let (note, document) = parse(raw_path, source);
+        contents.insert(note.path().clone(), note.content().clone());
+        cached_entries.push(CachedNote::from_document(
+            note.path().clone(),
+            FileFingerprint::unknown(u64::try_from(source.len()).expect("len")),
+            note.digest(),
+            u64::try_from(source.len()).expect("len"),
+            &document,
+        ));
+        index
+            .upsert_note(&note, &document)
+            .expect("note should index");
+    }
+    let id = NoteId::new("long/path/name.md").expect("id");
+    let outgoing = index.outgoing_links(&id).expect("links");
+    assert_eq!(
+        outgoing[0].1.map(|note| note.as_str().to_owned()),
+        Some("a.md".to_owned())
+    );
+    let bulk =
+        VaultIndex::from_cached_with_contents(cached_entries, &[], contents).expect("bulk index");
+    let bulk_outgoing = bulk.outgoing_links(&id).expect("bulk links");
+    assert_eq!(
+        bulk_outgoing[0].1.map(|note| note.as_str().to_owned()),
+        Some("a.md".to_owned())
+    );
+}
+
+#[test]
 fn removing_and_readding_a_target_restores_backlinks() {
     let mut index = VaultIndex::new();
     let alpha = insert(&mut index, "alpha.md", "[[beta]]\n");

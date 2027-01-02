@@ -514,3 +514,46 @@ fn merged_numbers_keep_their_written_text() {
         "---\nversion: 1.10\nbig: 12345678901234567891\nid: 12345678901234567890\n---\n"
     );
 }
+
+#[test]
+fn probe_extract_with_rules_keeps_text() {
+    let source_text = "intro\n\n---\nMeeting went well.\n---\nafter\n";
+    let start = source_text.find("---").expect("rule");
+    let end = source_text.find("after").expect("end");
+    let plan = plan_extract(
+        &path("s.md"),
+        source_text,
+        start..end,
+        &path("t.md"),
+        Some("---\ntitle: T\n---\nbody\n"),
+        Placement::Append,
+        &index(),
+        &opts(Replacement::Link, MarkdownLinks::Off),
+    );
+    assert!(
+        plan.target_text.contains("Meeting went well."),
+        "target={:?} source={:?}",
+        plan.target_text,
+        plan.applied(source_text)
+    );
+}
+
+#[test]
+fn merging_a_note_with_empty_properties_keeps_target_values() {
+    let target = "---\nstatus: done\ntitle: Target\n---\nbody\n";
+    let source = "---\nstatus:\ntitle:\n---\nsource\n";
+    let merged = merge_notes(target, source, Placement::Append, &identity);
+    let properties = note_properties(&merged).expect("frontmatter");
+    assert!(
+        properties
+            .get("status")
+            .is_some_and(|entry| entry.value == Value::Text("done".to_owned())),
+        "{merged:?}"
+    );
+    assert!(
+        properties
+            .get("title")
+            .is_some_and(|entry| entry.value == Value::Text("Target".to_owned())),
+        "{merged:?}"
+    );
+}

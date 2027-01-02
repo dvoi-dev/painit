@@ -22,26 +22,50 @@ pub(super) fn closes_fence(trimmed: &str, (marker, length): (char, usize)) -> bo
             .is_some_and(|rest| rest.trim().is_empty())
 }
 
+/// Splits blockquote markers off a line, returning the quote depth and the
+/// remaining content.
+pub(super) fn strip_quote_prefix(line: &str) -> (usize, &str) {
+    let mut depth = 0;
+    let mut rest = line;
+    loop {
+        let trimmed = rest.trim_start_matches(' ');
+        if rest.len() - trimmed.len() > 3 {
+            break;
+        }
+        let Some(after) = trimmed.strip_prefix('>') else {
+            break;
+        };
+        depth += 1;
+        rest = after.strip_prefix(' ').unwrap_or(after);
+    }
+    (depth, rest)
+}
+
 /// Removes `%%comments%%` outside code. A line left empty by it is dropped.
 pub(super) fn strip_comments(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
-    let mut fence = None;
+    let mut fence: Option<(char, usize, usize)> = None;
     let mut in_comment = false;
     let mut offset = 0;
     for line in body.split_inclusive('\n') {
         offset += line.len();
         let text = line.trim_end_matches('\n');
+        let (quote_depth, content) = strip_quote_prefix(text);
         if !in_comment {
-            let trimmed = text.trim_start();
-            if let Some(open) = fence {
-                if closes_fence(trimmed, open) {
+            let trimmed = content.trim_start();
+            if let Some((marker, length, fence_depth)) = fence {
+                if quote_depth < fence_depth {
                     fence = None;
+                } else {
+                    if quote_depth == fence_depth && closes_fence(trimmed, (marker, length)) {
+                        fence = None;
+                    }
+                    out.push_str(line);
+                    continue;
                 }
-                out.push_str(line);
-                continue;
             }
-            fence = opening_fence(trimmed);
-            if fence.is_some() {
+            if let Some((marker, length)) = opening_fence(trimmed) {
+                fence = Some((marker, length, quote_depth));
                 out.push_str(line);
                 continue;
             }

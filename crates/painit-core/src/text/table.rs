@@ -21,8 +21,9 @@
     reason = "the ported table scanner indexes the text it scanned and keeps Scoria's terse shape"
 )]
 
-use crate::text::fence;
 use std::ops::Range;
+
+use crate::text::{fence, lists};
 
 /// The narrowest a column may be: `---` is what the delimiter needs.
 const MIN_WIDTH: usize = 3;
@@ -528,6 +529,7 @@ fn tables_in(text: &str, bounds: &[Range<usize>]) -> Vec<RawTable> {
         }
         let mut last = line + 1;
         while last + 1 < bounds.len()
+            && !ends_table(&text[bounds[last + 1].clone()])
             && !text[bounds[last + 1].clone()].trim().is_empty()
             && has_pipe(text, &bounds[last + 1])
             && !fence::contains_line(code, bounds[last + 1].start)
@@ -962,23 +964,95 @@ pub fn in_cell(text: &str, offset: usize) -> bool {
 /// re-pads nothing: only a table command re-pads, so the
 /// rest of the table keeps its bytes.
 pub fn cell_text(typed: &str) -> String {
+    cell_text_after(typed, "")
+}
+
+/// Like [`cell_text`], but aware of the text already before the caret: a
+/// backslash there that already escapes a pipe the user is typing now is not
+/// doubled into `\\|`.
+#[must_use]
+pub fn cell_text_after(typed: &str, prefix: &str) -> String {
     let mut out = String::with_capacity(typed.len());
-    let mut chars = typed.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\n' | '\r' => out.push(' '),
-            // One already escaped stays as it is.
-            '\\' if chars.peek() == Some(&'|') => {
-                out.push('\\');
-                if let Some(escaped) = chars.next() {
-                    out.push(escaped);
-                }
+    let mut backslashes = prefix.chars().rev().take_while(|c| *c == '\\').count();
+    for character in typed.chars() {
+        match character {
+            '\n' | '\r' => {
+                out.push(' ');
+                backslashes = 0;
             }
-            '|' => out.push_str("\\|"),
-            _ => out.push(c),
+            '|' if backslashes % 2 == 1 => {
+                out.push('|');
+                backslashes = 0;
+            }
+            '|' => {
+                out.push_str("\\|");
+                backslashes = 0;
+            }
+            '\\' => {
+                out.push('\\');
+                backslashes += 1;
+            }
+            other => {
+                out.push(other);
+                backslashes = 0;
+            }
         }
     }
     out
+}
+
+/// Whether `line` starts a block that ends a GFM table: a blank line, list
+/// item, blockquote, ATX heading, thematic break or code fence.
+#[must_use]
+pub fn ends_table(line: &str) -> bool {
+    let trimmed = line.trim_start();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let leading = &line[..line.len() - trimmed.len()];
+    if leading.len() > 3 || leading.contains('\t') {
+        return true;
+    }
+    if trimmed.starts_with('>') || lists::parse_prefix(trimmed).marker.is_some() {
+        return true;
+    }
+    if fence::fence_marker(trimmed).is_some() {
+        return true;
+    }
+    if atx_heading(trimmed) || thematic_break(trimmed) {
+        return true;
+    }
+    false
+}
+
+fn atx_heading(trimmed: &str) -> bool {
+    let hashes = trimmed.bytes().take_while(|byte| *byte == b'#').count();
+    if !(1..=6).contains(&hashes) {
+        return false;
+    }
+    trimmed
+        .as_bytes()
+        .get(hashes)
+        .is_none_or(|byte| *byte == b' ' || *byte == b'\t')
+}
+
+fn thematic_break(trimmed: &str) -> bool {
+    let mut marker = None;
+    let mut count = 0;
+    for character in trimmed.chars() {
+        if character == ' ' || character == '\t' {
+            continue;
+        }
+        if !matches!(character, '-' | '*' | '_') {
+            return false;
+        }
+        if marker.is_some_and(|seen| seen != character) {
+            return false;
+        }
+        marker = Some(character);
+        count += 1;
+    }
+    count >= 3
 }
 
 /// The table `editor:insert-table` writes: a blank line, then two by two
@@ -1399,6 +1473,20 @@ mod tests {
         // A newline would end the row.
         assert_eq!(cell_text("two\nlines"), "two lines");
         assert_eq!(cell_text("`a|b`"), "`a\\|b`");
+        // A backslash typed just before the pipe already escapes it.
+        assert_eq!(cell_text_after("|", "x\\"), "|");
+        assert_eq!(cell_text_after("|", "x\\\\"), "\\|");
+    }
+
+    #[test]
+    fn a_following_list_item_or_heading_ends_the_table() {
+        let source = "| a | b |\n|---|---|\n| 1 | 2 |\n- x [[N|a]]\n";
+        let table = table_at(source, source.find('1').expect("a cell")).expect("a table");
+        assert_eq!(table.span.end, source.find("\n- x").expect("the list item"));
+        assert!(ends_table("- see [[Note|alias]]"));
+        assert!(ends_table("## A | B"));
+        assert!(ends_table("> [[a|b]]"));
+        assert!(!ends_table("| a | b |"));
     }
 
     #[test]

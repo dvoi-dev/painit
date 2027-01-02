@@ -196,35 +196,40 @@ fn parse_markdown(markdown: &str) -> Vec<Line> {
     let mut lines = Vec::new();
     let normalized = markdown.replace("\r\n", "\n").replace('\r', "\n");
     let body = inline::strip_comments(crate::frontmatter::split_document(&normalized).body);
-    let mut fence = None;
+    let mut fence: Option<(char, usize, usize)> = None;
     let mut pending_space = 0.0_f32;
     for raw in body.lines() {
         let raw = expand_tabs(raw);
         let raw = raw.as_str();
-        let trimmed = raw.trim_start();
-        if let Some(open) = fence {
-            if inline::closes_fence(trimmed, open) {
+        let (quote_depth, content) = inline::strip_quote_prefix(raw);
+        let trimmed = content.trim_start();
+        let quote_indent = 14.0 * quote_depth as f32;
+        if let Some((marker, length, fence_depth)) = fence {
+            if quote_depth < fence_depth {
                 fence = None;
-                pending_space = pending_space.max(4.0);
+            } else {
+                if quote_depth == fence_depth && inline::closes_fence(trimmed, (marker, length)) {
+                    fence = None;
+                    pending_space = pending_space.max(4.0);
+                    continue;
+                }
+                let runs = vec![Run {
+                    text: content.to_owned(),
+                    font: Font::Mono,
+                }];
+                let mut line = Line::text(runs, 9.0, 10.0 + quote_indent, pending_space);
+                line.code = true;
+                pending_space = 0.0;
+                lines.push(line);
                 continue;
             }
-        } else if let Some(open) = inline::opening_fence(trimmed) {
-            fence = Some(open);
+        }
+        if let Some((marker, length)) = inline::opening_fence(trimmed) {
+            fence = Some((marker, length, quote_depth));
             pending_space = pending_space.max(6.0);
             continue;
         }
-        if fence.is_some() {
-            let runs = vec![Run {
-                text: raw.to_owned(),
-                font: Font::Mono,
-            }];
-            let mut line = Line::text(runs, 9.0, 10.0, pending_space);
-            line.code = true;
-            pending_space = 0.0;
-            lines.push(line);
-            continue;
-        }
-        if raw.trim().is_empty() {
+        if content.trim().is_empty() {
             pending_space = pending_space.max(6.0);
             continue;
         }
@@ -247,26 +252,25 @@ fn parse_markdown(markdown: &str) -> Vec<Line> {
             lines.push(Line::text(
                 runs,
                 size,
-                0.0,
+                quote_indent,
                 pending_space.max(if level <= 2 { 14.0 } else { 10.0 }),
             ));
             pending_space = if level <= 2 { 6.0 } else { 4.0 };
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix('>') {
-            let text = rest.trim_start_matches(' ').to_owned();
-            let runs = parse_inline(&text, Font::Italic);
-            lines.push(Line::text(runs, 10.5, 14.0, pending_space));
-            pending_space = 0.0;
-            continue;
-        }
-        if let Some((indent, marker, text)) = list_item(raw) {
+        if let Some((indent, marker, text)) = list_item(content) {
             let mut runs = vec![Run {
                 text: marker,
                 font: Font::Regular,
             }];
             runs.extend(parse_inline(&text, Font::Regular));
-            lines.push(Line::text(runs, 10.5, indent, pending_space));
+            lines.push(Line::text(runs, 10.5, indent + quote_indent, pending_space));
+            pending_space = 0.0;
+            continue;
+        }
+        if quote_depth > 0 {
+            let runs = parse_inline(trimmed, Font::Italic);
+            lines.push(Line::text(runs, 10.5, quote_indent, pending_space));
             pending_space = 0.0;
             continue;
         }
@@ -903,6 +907,20 @@ mod tests {
                 ("y".to_owned(), Font::Bold),
             ]
         );
+    }
+
+    #[test]
+    fn quoted_code_blocks_keep_their_text_and_indentation() {
+        let lines = runs("> ```python\n>     __init__\n> ```\n> after\n");
+        assert_eq!(
+            lines,
+            [
+                ("    __init__".to_owned(), Font::Mono),
+                ("after".to_owned(), Font::Italic),
+            ]
+        );
+        assert!(!plain("> ```\n> %%kept%%\n> ```\n").is_empty());
+        assert!(plain("> ```\n> %%kept%%\n> ```\n").contains("%%kept%%"));
     }
 
     #[test]

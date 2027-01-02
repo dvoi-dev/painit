@@ -34,7 +34,7 @@
 //! error text that is never shown in a cell. `unprobed`, and a divergence:
 //! JavaScript would have matched.
 
-use fancy_regex::{NoExpand, Regex, RegexBuilder};
+use fancy_regex::{Regex, RegexBuilder};
 
 use crate::bases::eval::{EvalError, EvalResult, Evaluator};
 use crate::bases::expr::Expr;
@@ -136,11 +136,9 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
         }
 
         // "Returns a string with occurrences of `pattern` replaced with the
-        // `replacement`." The plural is the only evidence of how many are
-        // replaced, so **every** occurrence is, for a String pattern as well
-        // as for a RegExp one, and a RegExp's `g` flag changes nothing.
-        // `unprobed`. The replacement is literal text: `$1` is not a group
-        // reference here. Also `unprobed`.
+        // `replacement`." A String pattern replaces every occurrence; a RegExp
+        // replaces the first match unless its `g` flag is set. A RegExp
+        // replacement expands `$n`/`$name` captures, as JavaScript does.
         "replace" => {
             at_least(name, args, 2)?;
             let vals = ev.eval_args(args)?;
@@ -156,17 +154,26 @@ pub fn call(ev: &mut Evaluator<'_>, subject: &Value, name: &str, args: &[Expr]) 
             Ok(Value::Str(match pattern {
                 Pattern::Regexp(re) => match compile(re) {
                     Some(r) => {
+                        let limit = if re.flags.contains('g') { 0 } else { 1 };
                         let mut matches = 0;
                         for found in r.find_iter(text) {
                             found.map_err(regex_failed)?;
                             matches += 1;
+                            if limit != 0 && matches >= limit {
+                                break;
+                            }
                         }
                         if !fits(matches) {
                             return Err(too_long());
                         }
-                        r.try_replacen(text, 0, NoExpand(&replacement))
-                            .map_err(regex_failed)?
-                            .into_owned()
+                        let expanded = expand_replacement(&replacement);
+                        let replaced = r
+                            .try_replacen(text, limit, expanded.as_str())
+                            .map_err(regex_failed)?;
+                        if replaced.len().saturating_sub(text.len()) > MAX_REPEAT_BYTES {
+                            return Err(too_long());
+                        }
+                        replaced.into_owned()
                     }
                     None => text.to_string(),
                 },
@@ -365,11 +372,36 @@ fn regex_failed(_: fancy_regex::Error) -> EvalError {
     EvalError::new("This regular expression takes too long to evaluate")
 }
 
+/// Rewrites `$1x` as `${1}x` so a digit group reference is not read as part
+/// of a longer name. Other `$` forms pass through to fancy-regex.
+fn expand_replacement(replacement: &str) -> String {
+    let mut out = String::with_capacity(replacement.len());
+    let mut chars = replacement.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character != '$' || !chars.peek().is_some_and(char::is_ascii_digit) {
+            out.push(character);
+            continue;
+        }
+        let mut digits = String::new();
+        while let Some(digit) = chars.peek().copied() {
+            if !digit.is_ascii_digit() {
+                break;
+            }
+            digits.push(digit);
+            chars.next();
+        }
+        out.push_str("${");
+        out.push_str(&digits);
+        out.push('}');
+    }
+    out
+}
+
 /// A literal's pattern as Rust's `regex` wants it, or `None` when Rust cannot
 /// compile what JavaScript would have. `\/` is unescaped first: the parser
 /// keeps a literal's bytes as written, and `\/` is a JavaScript escape Rust
-/// rejects. `g` and `y` are ignored — every replacement here is global
-/// already, and nothing holds a `lastIndex`.
+/// rejects. `g` and `y` are ignored here — `replace` reads the `g` flag from
+/// [`RegexpValue`] itself, and nothing holds a `lastIndex`.
 fn compile(re: &RegexpValue) -> Option<Regex> {
     let pattern = re.pattern.replace("\\/", "/");
     RegexBuilder::new(&pattern)

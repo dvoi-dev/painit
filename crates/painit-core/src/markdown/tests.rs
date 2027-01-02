@@ -348,6 +348,29 @@ fn frontmatter_tags_and_aliases_are_merged() {
 }
 
 #[test]
+fn frontmatter_wikilinks_are_document_links() {
+    let source = "---\nproject: \"[[Project]]\"\n---\nbody [[Other]]\n";
+    let document = Document::parse(source, "note");
+    let targets: Vec<_> = document
+        .links
+        .iter()
+        .map(|link| link.target.as_str())
+        .collect();
+    assert_eq!(targets, ["Project", "Other"]);
+    assert_eq!(document.links[0].line, 2);
+    assert_eq!(document.links[1].line, 4);
+}
+
+#[test]
+fn fences_in_list_items_are_code() {
+    let document = Document::parse("- ```sh\n  echo\n  ```\n\n[[Real]] #real\n", "n");
+    assert_eq!(document.links.len(), 1);
+    assert!(document.has_tag("real"));
+    let nested = Document::parse("1. s\n\n    ```\n    [[x]]\n    ```\n", "n");
+    assert!(nested.links.is_empty());
+}
+
+#[test]
 fn title_falls_back_to_first_h1_then_file_stem() {
     let heading = Document::parse("## Sub\n# Real Title\n", "stem");
     assert_eq!(heading.title, "Real Title");
@@ -394,6 +417,14 @@ fn find_heading_is_case_insensitive() {
     let document = Document::parse("# Design Notes\n", "stem");
     assert!(document.find_heading("design notes").is_some());
     assert!(document.find_heading("missing").is_none());
+}
+
+#[test]
+fn find_heading_compares_the_link_safe_form() {
+    let document = Document::parse("## Meeting [[Alice]]\n\n## A | B\n\n## Plain\n", "stem");
+    assert!(document.find_heading("Meeting Alice").is_some());
+    assert!(document.find_heading("A B").is_some());
+    assert!(document.find_heading("Plain").is_some());
 }
 
 #[test]

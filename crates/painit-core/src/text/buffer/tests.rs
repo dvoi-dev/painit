@@ -871,3 +871,61 @@ fn a_caret_overlapping_a_wrapped_selection_adds_no_second_edit() {
     assert!(buf.toggle_wrap("**"));
     assert_eq!(buf.text(), "**wor**d **next**");
 }
+
+#[test]
+fn probe_format_keeps_title_for_every_caret_line() {
+    let src = "---\ntitle: N\nauthor: me\ndate: d\n---\nbody\n";
+    let formatted = crate::lint::format_markdown(src, &crate::lint::FormatOptions::default()).text;
+    let mut bad = Vec::new();
+    for line in 0..6 {
+        let mut b = TextBuffer::from_file(src);
+        b.update_lines(&formatted, Some(line));
+        if b.text().matches("title: N").count() != 1 {
+            bad.push((line, b.text().to_owned()));
+        }
+    }
+    assert!(bad.is_empty(), "formatted={formatted:?} bad={bad:?}");
+}
+
+#[test]
+fn multi_cursor_word_delete_does_not_overlap_or_panic() {
+    let mut buffer = TextBuffer::from_file("hello world");
+    buffer.set_cursors(&Cursors {
+        sels: vec![
+            Sel::at(0),
+            Sel {
+                anchor: 1,
+                head: 2,
+                goal: None,
+            },
+            Sel::at(3),
+        ],
+        primary: 0,
+    });
+    buffer.delete_word_right();
+    assert_eq!(buffer.text(), " world");
+
+    let mut short = TextBuffer::from_file("hello");
+    short.set_cursors(&Cursors {
+        sels: vec![
+            Sel::at(0),
+            Sel {
+                anchor: 1,
+                head: 2,
+                goal: None,
+            },
+            Sel::at(3),
+        ],
+        primary: 0,
+    });
+    short.delete_word_right();
+    assert_eq!(short.text(), "");
+}
+
+#[test]
+fn enter_before_indentation_keeps_it_once() {
+    let mut buffer = TextBuffer::from_file("    x\n");
+    buffer.set_cursor(0, None);
+    buffer.newline(4, SmartLists::Enabled);
+    assert_eq!(buffer.text(), "\n    x\n");
+}

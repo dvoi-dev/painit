@@ -124,19 +124,24 @@ pub fn markdown_links(source: &str) -> Vec<MarkdownLink> {
             continue;
         }
         let masked = mask_inline_code(line);
-        let definition = masked
-            .trim_start()
-            .starts_with('[')
-            .then(|| masked.find("]:"))
-            .flatten();
-        let starts = masked
+        let inline = masked
             .match_indices("](")
-            .map(|(at, _)| at)
-            .chain(definition)
-            .map(|at| at.saturating_add(2));
-        for start in starts {
-            if let Some((span, bracketed)) = destination(&masked, start)
-                && let Some(raw) = line.get(span.start..span.end)
+            .filter_map(|(at, _)| destination(&masked, at.saturating_add(2)));
+        let reference = reference_definition(&masked).map(|(span, bracketed)| {
+            let end = masked
+                .get(span.start..span.end)
+                .and_then(|raw| raw.find('#'))
+                .map_or(span.end, |at| span.start.saturating_add(at));
+            (
+                LinkSpan {
+                    start: span.start,
+                    end,
+                },
+                bracketed,
+            )
+        });
+        for (span, bracketed) in inline.chain(reference) {
+            if let Some(raw) = line.get(span.start..span.end)
                 && !raw.is_empty()
                 && !raw.contains("://")
                 && !raw.starts_with("mailto:")
@@ -327,21 +332,103 @@ fn closing_parenthesis(line: &str, start: usize) -> Option<usize> {
 
 /// The destination of a `[label]: destination` definition.
 fn definition_destination(line: &str) -> Option<LinkSpan> {
-    let trimmed = line.trim_start();
-    if !trimmed.starts_with('[') || trimmed.starts_with("[^") {
+    reference_definition(line).map(|(span, _)| span)
+}
+
+/// Parses a `[label]: destination` reference definition, returning the span of
+/// the destination and whether it is written inside `<` and `>`.
+///
+/// The label is one bracket pair with no unescaped bracket inside and is not a
+/// footnote label, and only a title in quotes or parentheses may follow the
+/// destination. A line like `[[Alice]]: Robert will do it` or a footnote whose
+/// text names a file is not a definition.
+fn reference_definition(line: &str) -> Option<(LinkSpan, bool)> {
+    let indent = line.len().saturating_sub(line.trim_start().len());
+    let label = line.get(indent..)?.strip_prefix('[')?;
+    if label.starts_with('^') {
         return None;
     }
-    let after = line.find("]:")?.saturating_add(2);
-    let rest = line.get(after..)?;
-    let start = after + rest.len().saturating_sub(rest.trim_start().len());
+    let mut label_len = None;
+    let mut escaped = false;
+    for (at, character) in label.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match character {
+            '\\' => escaped = true,
+            '[' => return None,
+            ']' => {
+                label_len = Some(at);
+                break;
+            }
+            _ => {}
+        }
+    }
+    let label_len = label_len?;
+    if label.get(..label_len)?.trim().is_empty() {
+        return None;
+    }
+    let close = indent.saturating_add(1).saturating_add(label_len);
+    let after_colon = close.saturating_add(2);
+    let rest = line.get(close..)?.strip_prefix("]:")?;
+    let spaces = rest.len().saturating_sub(rest.trim_start().len());
+    let start = after_colon.saturating_add(spaces);
     let destination = line.get(start..)?;
-    let length = destination
-        .find(char::is_whitespace)
-        .unwrap_or(destination.len());
-    Some(LinkSpan {
-        start,
-        end: start.saturating_add(length),
-    })
+    let (span, bracketed, end) = if let Some(inner) = destination.strip_prefix('<') {
+        let close = inner.find('>')?;
+        let end = start.saturating_add(1).saturating_add(close);
+        (
+            LinkSpan {
+                start: start.saturating_add(1),
+                end,
+            },
+            true,
+            end.saturating_add(1),
+        )
+    } else {
+        let length = destination
+            .find(char::is_whitespace)
+            .unwrap_or(destination.len());
+        if length == 0 {
+            return None;
+        }
+        (
+            LinkSpan {
+                start,
+                end: start.saturating_add(length),
+            },
+            false,
+            start.saturating_add(length),
+        )
+    };
+    let title = line.get(end..)?;
+    if title
+        .chars()
+        .next()
+        .is_some_and(|character| !character.is_whitespace())
+        || !is_definition_title(title.trim())
+    {
+        return None;
+    }
+    Some((span, bracketed))
+}
+
+/// Whether trimmed `text` is empty or a title in quotes or parentheses.
+fn is_definition_title(text: &str) -> bool {
+    if text.is_empty() {
+        return true;
+    }
+    let close = match text.chars().next() {
+        Some('"') => '"',
+        Some('\'') => '\'',
+        Some('(') => ')',
+        _ => return false,
+    };
+    let Some(inner) = text.get(1..text.len().saturating_sub(1)) else {
+        return false;
+    };
+    text.len() >= 2 && text.ends_with(close) && !inner.contains(close)
 }
 
 /// The byte length of the HTML tag, comment or autolink `text` starts with.

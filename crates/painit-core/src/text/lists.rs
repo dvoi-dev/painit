@@ -237,12 +237,14 @@ pub enum Continuation {
 pub fn continuation(line: &str, col: usize, tab_size: u8) -> Continuation {
     let prefix = parse_prefix(line);
     if col < prefix.content {
-        // Before the marker: only the leading whitespace carries over.
+        // Before the marker: only the leading whitespace carries over, and
+        // never more than the text already before the caret.
         let mut whitespace = line[prefix.indent.clone()].to_string();
         if prefix.quotes.is_empty() {
             whitespace.push_str(&line[prefix.list_indent]);
         }
-        return Continuation::Insert(whitespace);
+        let keep = col.min(whitespace.len());
+        return Continuation::Insert(whitespace.chars().take(keep).collect());
     }
     let mut continued = String::new();
     continued.push_str(&line[prefix.indent.clone()]);
@@ -664,6 +666,14 @@ mod tests {
         );
         assert_eq!(
             continuation("  - item", 1, 4),
+            Continuation::Insert(" ".into())
+        );
+        assert_eq!(
+            continuation("    code", 0, 4),
+            Continuation::Insert(String::new())
+        );
+        assert_eq!(
+            continuation("    code", 2, 4),
             Continuation::Insert("  ".into())
         );
         // Right after the marker's space the item counts as continued.

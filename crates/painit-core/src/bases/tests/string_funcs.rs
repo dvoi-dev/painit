@@ -297,15 +297,19 @@ fn chosen() {
             r#""ab".repeat(1, 2)"#,
             "Cannot call function \"repeat\", too many arguments.",
         ),
-        // replace: every occurrence, for a String pattern and a RegExp one
-        // alike, and the replacement is literal text.
+        // replace: every occurrence for a String pattern; the first match for
+        // a RegExp unless it carries `g`; a RegExp replacement expands `$n`.
         (r#""a-b-c".replace("-", "+")"#, "a+b+c"),
-        (r#""a-b-c".replace(/-/, "+")"#, "a+b+c"),
-        (r#""Frothed basalt".replace(/BA/i, "x")"#, "Frothed xsalt"),
+        (r#""a-b-c".replace(/-/, "+")"#, "a+b-c"),
+        (r#""a-b-c".replace(/-/g, "+")"#, "a+b+c"),
+        (r#""a:b:c".replace(/:/, "-")"#, "a-b:c"),
         (
-            r#""Frothed basalt".replace(/ba(s)alt/, "$1")"#,
-            "Frothed $1",
+            r#""John Smith".replace(/(\w+) (\w+)/, "$2, $1")"#,
+            "Smith, John",
         ),
+        (r#""ab".replace(/(a)(b)/, "$1x")"#, "ax"),
+        (r#""Frothed basalt".replace(/BA/i, "x")"#, "Frothed xsalt"),
+        (r#""Frothed basalt".replace(/ba(s)alt/, "$1")"#, "Frothed s"),
         (r#""a-b".replace("z", "+")"#, "a-b"),
         (
             r#""a-b".replace(1, "+")"#,

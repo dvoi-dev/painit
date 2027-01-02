@@ -199,7 +199,7 @@ fn parts(triggered: &Triggered<'_>, item: &Item, vault: &Vault<'_>, opts: Option
         // would have written `Gamma`.
         Item::Heading { heading, .. } => Parts {
             path: parse_wikilink_body(triggered.query).target,
-            subpath: format!("#{heading}"),
+            subpath: format!("#{}", crate::markdown::link_safe_heading(heading)),
             display: None,
             resolved: true,
             markdown: true,
@@ -258,7 +258,9 @@ fn render(
         // the heading, and a pick with no file behind it writes none.
         let shown = match (&parts.display, parts.resolved, item) {
             (Some(display), _, _) => display.clone(),
-            (None, true, Item::Heading { heading, .. }) => heading.clone(),
+            (None, true, Item::Heading { heading, .. }) => {
+                crate::markdown::link_safe_heading(heading)
+            }
             (None, true, _) => basename(&parts.path).to_owned(),
             (None, false, _) => String::new(),
         };
@@ -460,6 +462,46 @@ mod tests {
                 "[[Sub/Gamma#Gamma Heading]]"
             );
         }
+    }
+
+    #[test]
+    fn a_heading_with_link_syntax_is_written_safely() {
+        let mut index = VaultIndex::new();
+        let source = "## Meeting [[Alice]]\n\n## A | B\n";
+        let path = NotePath::parse("Weird.md").expect("path");
+        let document = Document::parse(source, "Weird");
+        let note = Note::from_source(path, source);
+        index
+            .upsert_note(&note, &document)
+            .expect("an indexed note");
+        let opts = wiki(LinkFormat::Shortest);
+        let inserted = accept(
+            &index,
+            "Scratch.md",
+            "[[Weird#Meet",
+            "Meeting",
+            Accept::Whole,
+            opts,
+        );
+        assert_eq!(inserted, "[[Weird#Meeting Alice]]");
+        let parsed = Document::parse(&inserted, "");
+        assert_eq!(parsed.links.len(), 1);
+        assert_eq!(parsed.links[0].heading.as_deref(), Some("Meeting Alice"));
+        assert!(document.find_heading("Meeting Alice").is_some());
+
+        let inserted = accept(
+            &index,
+            "Scratch.md",
+            "[[Weird#A",
+            "A | B",
+            Accept::Whole,
+            opts,
+        );
+        assert_eq!(inserted, "[[Weird#A B]]");
+        let parsed = Document::parse(&inserted, "");
+        assert_eq!(parsed.links.len(), 1);
+        assert_eq!(parsed.links[0].heading.as_deref(), Some("A B"));
+        assert!(document.find_heading("A B").is_some());
     }
 
     #[test]

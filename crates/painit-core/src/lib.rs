@@ -56,7 +56,8 @@ pub use callouts::{
     parse_marker, replace_callout_type, scan_callouts,
 };
 pub use conflict::{
-    ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, notes_linking_into, notes_linking_to,
+    ConflictTracker, LinkReplacement, NoteUpdate, RenamePlan, canvas_update_for_folder_move,
+    canvas_update_for_rename, notes_linking_into, notes_linking_to,
     plan_folder_move, plan_link_redirect, plan_rename,
 };
 pub use diagnostics::{

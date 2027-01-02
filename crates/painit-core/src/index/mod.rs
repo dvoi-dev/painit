@@ -407,7 +407,7 @@ struct ContentMatch {
 }
 
 /// In-memory incremental index for one vault.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct VaultIndex {
     generation: u64,
     notes: BTreeMap<NoteId, IndexedNote>,
@@ -626,7 +626,6 @@ impl VaultIndex {
 
     fn resolve_bulk_outcomes(&self) -> Vec<BulkNoteOutcome> {
         let lookup = LinkLookup {
-            notes: &self.notes,
             path_to_id: &self.path_to_id,
             path_index: &self.path_index,
             stem_index: &self.stem_index,
@@ -1465,7 +1464,6 @@ impl VaultIndex {
     /// Recomputes link resolutions and backlinks for `entry`.
     fn resolve_outgoing(&mut self, entry: &mut IndexedNote) {
         let lookup = LinkLookup {
-            notes: &self.notes,
             path_to_id: &self.path_to_id,
             path_index: &self.path_index,
             stem_index: &self.stem_index,
@@ -1486,7 +1484,6 @@ impl VaultIndex {
     /// Resolves a raw target using vault path rules, then title/alias keys.
     fn resolve_from(&self, target: &str, source_path: &str) -> Option<ResolvedTarget> {
         let lookup = LinkLookup {
-            notes: &self.notes,
             path_to_id: &self.path_to_id,
             path_index: &self.path_index,
             stem_index: &self.stem_index,

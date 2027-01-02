@@ -481,3 +481,21 @@ fn a_caret_moved_after_typing_repeats_nothing() {
     run_with(&mut vim, &mut buf, "<Esc>");
     assert_eq!(buf.text(), "aone\ntwo");
 }
+
+#[test]
+fn repeat_insert_keeps_auto_paired_closers() {
+    let mut vim = Vim::new();
+    let mut buf = load("|\n");
+    let mut host = NoClipboard;
+    let _ = vim.key(&mut buf, Key::Char('i'), &mut host);
+    assert_eq!(
+        buf.type_pair('(', crate::text::Pairing::default()),
+        crate::text::TypedOutcome::Changed
+    );
+    assert!(buf.insert_all("x", EditKind::Typing));
+    for key in [Key::Esc, Key::Char('j'), Key::Char('.')] {
+        let outcome = vim.key(&mut buf, key, &mut host);
+        assert!(outcome.handled, "{key:?}");
+    }
+    assert_eq!(buf.text(), "(x)\n(x)");
+}

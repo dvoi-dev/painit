@@ -199,10 +199,10 @@ fn folder_qualified_links_resolve_without_their_extension() {
         eval_str("file.links[0].asFile().path", &ctx),
         Ok(Value::str("notes/sub/Deep.md"))
     );
-    // A bare name still names the first file that carries it.
+    // A bare name resolves like the vault index: shortest path, then path order.
     assert_eq!(
         eval_str("file(\"Plan\").path", &ctx),
-        Ok(Value::str("archive/old/projects/Plan.md"))
+        Ok(Value::str("work/projects/Plan.md"))
     );
     for missing in ["other/Plan", "/projects/Plan", "../../Plan"] {
         assert_eq!(
@@ -216,7 +216,7 @@ fn folder_qualified_links_resolve_without_their_extension() {
 #[test]
 fn median_of_numbers_with_a_nan_is_nan() {
     let numbers: Vec<String> = (0..40).map(|n| (40 - n).to_string()).collect();
-    let source = format!("[number(\"x\"), {}].median()", numbers.join(", "));
+    let source = format!("[0 / 0, {}].median()", numbers.join(", "));
     assert!(matches!(run(&source), Ok(Value::Number(n)) if n.is_nan()));
     let mut values: Vec<Value> = (0..40).map(|n| Value::Number(f64::from(40 - n))).collect();
     assert_eq!(compute("Median", None, &values), "20.5");

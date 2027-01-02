@@ -570,7 +570,7 @@ fn timestamp_seconds(at: DateTime) -> i64 {
 }
 
 /// The civil instant read as UTC, as milliseconds since the Unix epoch.
-fn timestamp_millis(at: DateTime) -> i64 {
+pub(super) fn timestamp_millis(at: DateTime) -> i64 {
     at.to_zoned(TimeZone::UTC)
         .map_or(0, |zoned| zoned.timestamp().as_millisecond())
 }

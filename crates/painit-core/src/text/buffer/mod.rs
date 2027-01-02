@@ -991,6 +991,18 @@ impl TextBuffer {
         self.planted.clear();
     }
 
+    /// The byte length of auto-paired closers that directly follow `at`.
+    pub(crate) fn planted_closers_after(&self, at: usize) -> usize {
+        let mut end = at;
+        while self.planted.contains(&end) {
+            let Some(character) = self.text.get(end..).and_then(|rest| rest.chars().next()) else {
+                break;
+            };
+            end = end.saturating_add(character.len_utf8());
+        }
+        end.saturating_sub(at)
+    }
+
     // ----- editing -------------------------------------------------------------
 
     /// Replaces `range` with `insert` at the primary cursor, records it for
@@ -1104,7 +1116,8 @@ impl TextBuffer {
         }
         let mut floor = 0;
         for (range, _) in &mut edits {
-            range.start = range.start.max(floor).min(range.end);
+            range.start = range.start.max(floor);
+            range.end = range.end.max(range.start);
             floor = range.end;
         }
         if edits
@@ -1192,11 +1205,30 @@ impl TextBuffer {
     /// that differ, so the caret keeps its place in the text. `kept` names a
     /// line whose changes, and those right next to it, are left out. False when nothing changed.
     pub fn update_lines(&mut self, new: &str, kept: Option<usize>) -> bool {
-        let mut edits = changed_lines(&self.text, new);
-        if let Some(line) = kept {
-            let kept = self.line_range(line);
-            edits.retain(|(range, _)| range.end < kept.start || range.start > kept.end + 1);
-        }
+        let edits = changed_lines(&self.text, new);
+        let edits = match kept {
+            Some(line) => {
+                let kept = self.line_range(line);
+                let mut kept_edits = Vec::with_capacity(edits.len());
+                let mut torn = false;
+                for (range, text) in edits {
+                    if range.end < kept.start || range.start > kept.end + 1 {
+                        kept_edits.push((range, text));
+                    } else if range.is_empty() || text.is_empty() {
+                        // A line that moved across the caret line is a delete
+                        // hunk and an insert hunk: applying one without the
+                        // other would lose or duplicate the line, so leave the
+                        // whole text alone until a save that may touch it.
+                        torn = true;
+                    }
+                }
+                if torn {
+                    return false;
+                }
+                kept_edits
+            }
+            None => edits,
+        };
         if edits.is_empty() {
             return false;
         }

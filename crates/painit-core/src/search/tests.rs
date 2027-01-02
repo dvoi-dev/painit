@@ -449,6 +449,30 @@ fn scoped_operators_match_lines_blocks_sections_and_tasks() {
 }
 
 #[test]
+fn inline_triple_backticks_do_not_open_a_fence() {
+    let mut index = SearchIndex::new();
+    index.upsert(document(
+        "note.md",
+        "Note",
+        "```foo``` is a command\n- [ ] buy milk\n",
+    ));
+    assert_eq!(index.search(&FullTextQuery::new("task-todo:milk")).len(), 1);
+}
+
+#[test]
+fn a_shorter_fence_inside_a_longer_fence_stays_code() {
+    let mut index = SearchIndex::new();
+    index.upsert(document(
+        "note.md",
+        "Note",
+        "````md\n```\n- [ ] example\n```\n````\n- [ ] real\n",
+    ));
+    let matches = |query: &str| index.search(&FullTextQuery::new(query)).len();
+    assert_eq!(matches("task-todo:example"), 0);
+    assert_eq!(matches("task-todo:real"), 1);
+}
+
+#[test]
 fn property_queries_compare_booleans_empties_and_numbers() {
     let content = "---\nstatus: Done\nrating: 7\nwhen: 2026-10-16\nlist: [a, b]\nempty:\ndone: true\n---\n# Heading\nbody\n";
     let mut index = SearchIndex::new();

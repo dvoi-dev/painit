@@ -188,6 +188,11 @@ fn entry_items(text: &str, entry: &Property) -> Vec<String> {
     }
 }
 
+/// Whether a property value is empty, including a template placeholder.
+fn is_empty_value(value: &Value) -> bool {
+    matches!(value, Value::Empty)
+}
+
 /// Returns `target`, a whole note, with `source`'s frontmatter merged into its
 /// own.
 ///
@@ -203,6 +208,11 @@ fn merge_blocks(
     let mut changes = Vec::new();
     for entry in &source_props.entries {
         let existing = target_props.get(&entry.key);
+        // An empty value in the source is a template placeholder, not a wish
+        // to erase the target's real value.
+        if is_empty_value(&entry.value) && existing.is_some() {
+            continue;
+        }
         let value = match existing {
             Some(existing)
                 if matches!(existing.value, Value::List(_))
@@ -255,10 +265,38 @@ pub fn merge_notes(
     place: Placement,
     wrap: &dyn Fn(&str) -> String,
 ) -> String {
+    let (source_props, _) = split_note(source);
+    let source_props = source_props.filter(|properties| is_mapping(source, properties));
+    merge_parts(target, source, source_props.as_ref(), place, wrap)
+}
+
+/// Whether the block between a note's fences is a YAML mapping, or empty, so
+/// it holds properties. A block of prose or a sequence does not.
+fn is_mapping(text: &str, properties: &Properties) -> bool {
+    matches!(
+        serde_yaml_ng::from_str::<serde_yaml_ng::Value>(
+            text.get(properties.yaml.clone()).unwrap_or_default()
+        ),
+        Ok(serde_yaml_ng::Value::Mapping(_) | serde_yaml_ng::Value::Null)
+    )
+}
+
+/// Returns the note a merge leaves, with `source_props` naming the source's
+/// frontmatter block when it has one.
+fn merge_parts(
+    target: &str,
+    source: &str,
+    source_props: Option<&Properties>,
+    place: Placement,
+    wrap: &dyn Fn(&str) -> String,
+) -> String {
     let (target_props, _) = split_note(target);
-    let (source_props, source_body) = split_note(source);
+    let source_body = source_props.map_or_else(
+        || source.strip_prefix('\u{feff}').unwrap_or(source),
+        |properties| source.get(properties.block.end..).unwrap_or_default(),
+    );
     let source_body = wrap(source_body);
-    let (head, target_body) = match (&target_props, &source_props) {
+    let (head, target_body) = match (&target_props, source_props) {
         (Some(target_props), Some(source_props)) => {
             let merged = merge_blocks(target, target_props, source, source_props);
             let end = note_properties(&merged).map_or(0, |properties| properties.block.end);
@@ -303,7 +341,7 @@ pub fn merge_notes(
     // body off its line.
     let newline = target_props
         .as_ref()
-        .or(source_props.as_ref())
+        .or(source_props)
         .map_or("\n", |properties| properties.newline.as_str());
     if !head.is_empty() && !head.ends_with('\n') && !body.is_empty() {
         return format!("{head}{newline}{body}");
@@ -560,6 +598,12 @@ pub struct ExtractOptions<'a> {
     pub template: Option<(&'a str, Stamp)>,
 }
 
+/// Whether `range.start` is where the note begins, allowing for a byte order
+/// mark.
+fn starts_note(source: &str, start: usize) -> bool {
+    start == 0 || (source.starts_with('\u{feff}') && start == '\u{feff}'.len_utf8())
+}
+
 /// Moves `range` of `source_text` into `target`.
 ///
 /// `target_text` is `None` for a note the extraction creates, which then holds
@@ -594,7 +638,19 @@ pub fn plan_extract(
         ),
         None => taken.to_owned(),
     };
-    let target_text = merge_notes(target_text.unwrap_or(""), &content, place, &str::to_owned);
+    let target_text = if starts_note(source_text, range.start) {
+        merge_notes(target_text.unwrap_or(""), &content, place, &str::to_owned)
+    } else {
+        // A selection that does not begin the note has no frontmatter, so a
+        // leading `---` block is text and joins the target as body.
+        merge_parts(
+            target_text.unwrap_or(""),
+            &content,
+            None,
+            place,
+            &str::to_owned,
+        )
+    };
     let replacement = match options.replacement {
         Replacement::None => String::new(),
         Replacement::Link | Replacement::Embed => {

@@ -170,12 +170,8 @@ fn duration(ev: &mut Evaluator<'_>, name: &str, args: &[Expr]) -> EvalResult {
 
 /// `number(…)`. Its parameter is untyped, so a second argument is *too many
 /// arguments* and a bad first one is the conversion refusal, whose text is
-/// observed verbatim: `Unable to convert "RegExp" to a number.`
-///
-/// `unprobed`: only `number("42")` → 42 and `number(/zz/)` → the refusal were
-/// seen. The message names a *type*, not a value, so the reading here is that
-/// conversion is decided by type — a String that is not a number converts to
-/// NaN rather than refusing, and a null stays null.
+/// observed verbatim: `Unable to convert "RegExp" to a number.` A Date is
+/// its epoch milliseconds, and a String that does not parse is refused.
 fn number(ev: &mut Evaluator<'_>, name: &str, args: &[Expr]) -> EvalResult {
     let vals = args_from(ev, name, args, 1)?;
     if args.len() > 1 {
@@ -185,9 +181,15 @@ fn number(ev: &mut Evaluator<'_>, name: &str, args: &[Expr]) -> EvalResult {
         Value::Null => Ok(Value::Null),
         Value::Number(n) => Ok(Value::Number(*n)),
         Value::Bool(b) => Ok(Value::Number(if *b { 1.0 } else { 0.0 })),
+        Value::Date(date) => Ok(Value::Number(super::time::timestamp_millis(date.at) as f64)),
         // A Link is a String receiver everywhere else, so its text converts.
         other => match other.as_text() {
-            Some(s) => Ok(Value::Number(str_as_number(s).unwrap_or(f64::NAN))),
+            Some(s) => str_as_number(s).map(Value::Number).ok_or_else(|| {
+                EvalError::new(format!(
+                    "Unable to convert \"{}\" to a number.",
+                    other.ty().as_str()
+                ))
+            }),
             None => Err(EvalError::new(format!(
                 "Unable to convert \"{}\" to a number.",
                 other.ty().as_str()
@@ -212,7 +214,8 @@ fn list(ev: &mut Evaluator<'_>, name: &str, args: &[Expr]) -> EvalResult {
     })
 }
 
-/// `link(path, display: Any?)`. The refused parameter is named `self`:
+/// `link(path, display: Any?)`. `path` is a String or a File; a File uses its
+/// vault path. The refused parameter is named `self`:
 /// `Type error in "link", parameter "self". Expected String, given RegExp.`
 ///
 /// The probe could not serialize a Link, so what is pinned down is that
@@ -228,7 +231,10 @@ fn link(ev: &mut Evaluator<'_>, name: &str, args: &[Expr]) -> EvalResult {
         }
         return Ok(Value::Null);
     }
-    let path = want_string(name, "self", &vals[0])?;
+    let path = match &vals[0] {
+        Value::File(file) => file.path.clone(),
+        other => want_string(name, "self", other)?,
+    };
     if args.len() > 2 {
         return Err(too_many(name));
     }

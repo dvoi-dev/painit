@@ -760,7 +760,7 @@ pub(super) fn parse_structure(content: &str) -> Structure {
     let mut blocks = Vec::new();
     let mut tasks = Vec::new();
     let mut index = 0;
-    let mut fence: Option<char> = None;
+    let mut fence: Option<(char, usize)> = None;
     while let Some(&(offset, body, in_body)) = lines.get(index) {
         if !in_body {
             index = index.saturating_add(1);
@@ -843,21 +843,13 @@ fn is_heading(line: &str) -> bool {
     rest.is_empty() || rest.starts_with([' ', '\t'])
 }
 
-fn fence_open(line: &str) -> Option<char> {
+fn fence_open(line: &str) -> Option<(char, usize)> {
     let trimmed = line.trim_start();
-    let marker = trimmed.chars().next()?;
-    if marker != '`' && marker != '~' {
-        return None;
-    }
-    let count = trimmed
-        .chars()
-        .take_while(|character| *character == marker)
-        .count();
-    (count >= 3).then_some(marker)
+    crate::text::fence::fence_marker(trimmed).map(|(marker, length)| (char::from(marker), length))
 }
 
-fn is_fence_closer(line: &str, fence: Option<char>) -> bool {
-    let Some(marker) = fence else {
+fn is_fence_closer(line: &str, fence: Option<(char, usize)>) -> bool {
+    let Some((marker, length)) = fence else {
         return false;
     };
     let trimmed = line.trim();
@@ -865,7 +857,7 @@ fn is_fence_closer(line: &str, fence: Option<char>) -> bool {
         .chars()
         .take_while(|character| *character == marker)
         .count();
-    count >= 3 && trimmed.chars().all(|character| character == marker)
+    count >= length && trimmed.chars().all(|character| character == marker)
 }
 
 fn task_line(line: &str, offset: usize) -> Option<TaskLine> {

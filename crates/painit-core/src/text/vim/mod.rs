@@ -1843,7 +1843,8 @@ impl Vim {
                 session.keys = vec![Key::Char('i')];
             }
         }
-        let inserted = buf.text().get(start..head).unwrap_or_default().to_string();
+        let end = head.saturating_add(buf.planted_closers_after(head));
+        let inserted = buf.text().get(start..end).unwrap_or_default().to_string();
         if !inserted.is_empty() && session.repeat > 1 {
             let at = buf.head;
             buf.edit(

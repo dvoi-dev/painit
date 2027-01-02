@@ -171,6 +171,11 @@ impl RefactorRule {
                 "the heading name cannot be empty".to_owned(),
             ));
         }
+        if to.contains(['#', '|', '^', '[', ']', '\n', '\r']) || to.contains("%%") {
+            return Err(RefactorError::InvalidName(format!(
+                "`{to}` cannot be used in a heading link"
+            )));
+        }
         let indexed = index
             .note(target)
             .ok_or_else(|| RefactorError::NoteNotFound(target.clone()))?;
@@ -273,10 +278,10 @@ impl RefactorRule {
                 };
                 let (updated, count) = replace_matches_all(source, pattern, replacement, options)
                     .map_err(|error| match error {
-                        crate::text::FindError::InvalidRegex(message) => {
-                            RefactorError::InvalidRegex(message)
-                        }
-                    })?;
+                    crate::text::FindError::InvalidRegex(message) => {
+                        RefactorError::InvalidRegex(message)
+                    }
+                })?;
                 (count > 0).then_some((updated, count))
             }
             Self::Tag { from, to } => rename_tags(source, from, to),
@@ -426,12 +431,20 @@ fn same_char_ignore_case(left: char, right: char) -> bool {
     left == right || left.to_lowercase().eq(right.to_lowercase())
 }
 
+fn rename_frontmatter_tag(item: &str, from: &str, to: &str) -> Option<String> {
+    let (hash, name) = item
+        .strip_prefix('#')
+        .map_or(("", item), |rest| ("#", rest));
+    let renamed = rename_tag_name(name, from, to)?;
+    let out = format!("{hash}{renamed}");
+    (out != item).then_some(out)
+}
+
 fn rename_tag_list(items: &[String], from: &str, to: &str) -> Option<(Vec<String>, usize)> {
     let mut out = Vec::with_capacity(items.len());
     let mut count = 0_usize;
     for item in items {
-        let renamed = rename_tag_name(item, from, to).filter(|name| *name != *item);
-        let value = renamed.map_or_else(
+        let value = rename_frontmatter_tag(item, from, to).map_or_else(
             || item.clone(),
             |name| {
                 count = count.saturating_add(1);
@@ -457,7 +470,7 @@ fn rename_frontmatter_tags(source: &str, from: &str, to: &str) -> Option<(String
             (Value::List(items), count)
         }
         Value::Text(item) => {
-            let renamed = rename_tag_name(item, from, to).filter(|name| *name != *item)?;
+            let renamed = rename_frontmatter_tag(item, from, to)?;
             (Value::Text(renamed), 1)
         }
         Value::Empty | Value::Number(_) | Value::Checkbox(_) | Value::Other(_) => return None,
@@ -500,43 +513,88 @@ fn rename_tags(source: &str, from: &str, to: &str) -> Option<(String, usize)> {
 
 // -------------------------------------------------------------- properties
 
-fn push_unique(items: &mut Vec<String>, value: String) {
-    if !items
-        .iter()
-        .any(|existing| existing.eq_ignore_ascii_case(&value))
-    {
-        items.push(value);
-    }
-}
-
 /// Combines the target's value with the old property's value.
 ///
 /// Lists are unioned, a scalar meeting a list joins it, equal scalars stay
-/// one, and two different scalars become a two-item list. Nested mappings
-/// (`Value::Other`) are left alone by returning `None`.
-fn merge_values(target: &Value, source: &Value) -> Option<Value> {
-    match (target, source) {
-        (_, Value::Empty) => Some(target.clone()),
-        (Value::Empty, source) => Some(source.clone()),
+/// one, and two different scalars become a two-item list. Numbers keep their
+/// written text. Nested mappings (`Value::Other`) are left alone by returning
+/// `None`.
+fn written_scalar(text: &str, entry: &properties::Property) -> Option<String> {
+    let rest = text.get(entry.key_span.end..entry.span.end)?;
+    let value = rest.strip_prefix(':')?.trim();
+    let value = value.split(" #").next().unwrap_or(value).trim_end();
+    (!value.is_empty() && !value.contains('\n')).then(|| value.to_owned())
+}
+
+fn entry_items(text: &str, entry: &properties::Property) -> Vec<String> {
+    match (&entry.value, written_scalar(text, entry)) {
+        (Value::Number(_), Some(written)) => vec![written],
+        (value, _) => match value {
+            Value::List(items) => items.clone(),
+            Value::Empty => Vec::new(),
+            other => vec![other.display()],
+        },
+    }
+}
+
+fn raw_entry_copy(
+    text: &str,
+    entry: &properties::Property,
+    key: &str,
+    newline: &str,
+) -> Option<Value> {
+    let raw = text.get(entry.span.clone())?;
+    let start = entry.key_span.start.checked_sub(entry.span.start)?;
+    let end = entry.key_span.end.checked_sub(entry.span.start)?;
+    let mut out = raw.to_owned();
+    out.replace_range(start..end, &properties::render_key(key));
+    Some(Value::Other(
+        out.replace("\r\n", "\n").replace('\n', newline),
+    ))
+}
+
+fn raw_number_list(key: &str, items: &[String], newline: &str) -> Value {
+    let mut out = format!("{}:", properties::render_key(key));
+    for item in items {
+        out.push_str(newline);
+        out.push_str("  - ");
+        out.push_str(item);
+    }
+    Value::Other(out)
+}
+
+fn merge_entries(
+    source: &str,
+    newline: &str,
+    target_key: &str,
+    target: &properties::Property,
+    old: &properties::Property,
+) -> Option<Value> {
+    match (&target.value, &old.value) {
+        (_, Value::Empty) => Some(target.value.clone()),
+        (Value::Empty, _) => raw_entry_copy(source, old, target_key, newline),
         (Value::Other(_), _) | (_, Value::Other(_)) => None,
-        (Value::List(left), Value::List(right)) => {
-            let mut items = left.clone();
-            for item in right {
-                push_unique(&mut items, item.clone());
+        (Value::List(_), _) | (_, Value::List(_)) => {
+            let mut items = entry_items(source, target);
+            for item in entry_items(source, old) {
+                if !items.contains(&item) {
+                    items.push(item);
+                }
             }
             Some(Value::List(items))
         }
-        (Value::List(left), right) => {
-            let mut items = left.clone();
-            push_unique(&mut items, right.display());
-            Some(Value::List(items))
-        }
-        (left, Value::List(right)) => {
-            let mut items = vec![left.display()];
-            for item in right {
-                push_unique(&mut items, item.clone());
+        (Value::Number(_), Value::Number(_)) => {
+            let mut items = entry_items(source, target);
+            for item in entry_items(source, old) {
+                if !items.contains(&item) {
+                    items.push(item);
+                }
             }
-            Some(Value::List(items))
+            if items.len() == 1 {
+                raw_entry_copy(source, target, target_key, newline)
+            } else {
+                Some(raw_number_list(target_key, &items, newline))
+            }
         }
         (left, right) if left == right => Some(left.clone()),
         (left, right) => Some(Value::List(vec![left.display(), right.display()])),
@@ -552,7 +610,7 @@ fn rename_property(source: &str, from: &str, to: &str) -> Option<(String, usize)
             to: to.to_owned(),
         }],
         Some(target) => {
-            let merged = merge_values(&target.value, &old.value)?;
+            let merged = merge_entries(source, &properties.newline, to, target, old)?;
             vec![
                 Change::Remove {
                     key: from.to_owned(),
@@ -862,6 +920,16 @@ mod tests {
     }
 
     #[test]
+    fn frontmatter_tags_written_with_a_hash_are_renamed() {
+        let rule = RefactorRule::tag("project", "area").expect("rule");
+        let source = "---\ntags:\n  - \"#project\"\n  - \"#project/sub\"\n---\n";
+        let (text, count) = apply(&rule, source).expect("changed");
+        assert_eq!(count, 2);
+        assert!(text.contains("#area"), "{text}");
+        assert!(text.contains("#area/sub"), "{text}");
+    }
+
+    #[test]
     fn an_invalid_tag_name_is_refused() {
         assert!(matches!(
             RefactorRule::tag("", "x"),
@@ -900,6 +968,23 @@ mod tests {
         let scalars = "---\nnew: one\nold: two\n---\n";
         let (text, _) = apply(&rule, scalars).expect("changed");
         assert_eq!(text, "---\nnew:\n  - one\n  - two\n---\n");
+    }
+
+    #[test]
+    fn merging_properties_keeps_numbers_as_written() {
+        let rule = RefactorRule::property("v", "w").expect("rule");
+        let (text, _) = apply(&rule, "---\nv: 1.10\nw:\n---\n").expect("changed");
+        assert_eq!(text, "---\nw: 1.10\n---\n");
+
+        let (text, _) = apply(
+            &rule,
+            "---\nv: 12345678901234567891\nw: 12345678901234567890\n---\n",
+        )
+        .expect("changed");
+        assert_eq!(
+            text,
+            "---\nw:\n  - 12345678901234567890\n  - 12345678901234567891\n---\n"
+        );
     }
 
     #[test]
@@ -959,6 +1044,21 @@ mod tests {
             "See [[Plan#Next steps]], [[notes/Plan#Next steps|alias]], [[Plan#Other#Next steps]], ![[Plan#Next steps]], [[Plan#^block]], and [[Plan#Other]].\n"
         );
         assert_eq!(other_count, 4);
+    }
+
+    #[test]
+    fn a_heading_name_that_would_corrupt_links_is_refused() {
+        let mut index = VaultIndex::new();
+        let target = insert(&mut index, "Plan.md", "## Steps\n");
+        for name in ["A | B", "C# tips", "a ]] b", "x^y", "a %% b", "line\nbreak"] {
+            assert!(
+                matches!(
+                    RefactorRule::heading(&index, &target, "Steps", name),
+                    Err(RefactorError::InvalidName(_))
+                ),
+                "{name:?}"
+            );
+        }
     }
 
     #[test]

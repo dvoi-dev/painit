@@ -307,6 +307,11 @@ fn link_builds_a_link() {
     );
     renders("link(\"Pumice\").toString()", "[[Pumice]]");
     renders("link(\"Pumice\", \"alias\").toString()", "[[Pumice|alias]]");
+    renders("link(file(\"Pumice.md\")).toString()", "[[Pumice.md]]");
+    renders(
+        "link(file(\"Pumice.md\"), \"title\").toString()",
+        "[[Pumice.md|title]]",
+    );
 }
 
 /// `e09-globals`: `file()` resolves a path against the vault. The probe's
@@ -326,6 +331,8 @@ fn file_resolves_a_path() {
 #[test]
 fn date_accepts_a_date() {
     renders("date(when)", "2026-01-02");
+    renders("number(when)", "1767312000000");
+    renders("number(date(\"2026-01-01\"))", "1767225600000");
 }
 
 /// `if()` must not evaluate the branch it does not take. `unprobed` — the run
@@ -373,12 +380,15 @@ fn unprobed_readings() {
     }
     // `list` returns a list unchanged.
     renders("list(nums)", "3, 1, 2");
-    // `number` converts by type: a Boolean is 1 or 0, a string that is not a
-    // number is NaN, and a type with no number in it refuses by name.
+    // `number` converts by type: a Boolean is 1 or 0, a non-numeric string is
+    // refused, and a type with no number in it refuses by name.
     renders("number(true)", "1");
     renders("number(false)", "0");
     renders("number(12.5)", "12.5");
-    renders("number(\"abc\")", "NaN");
+    refuses(
+        "number(\"abc\")",
+        "Unable to convert \"String\" to a number.",
+    );
     refuses("number(nums)", "Unable to convert \"List\" to a number.");
     // `min`/`max` coerce the way a comparison does and pass over the rest.
     renders("min(3, 1, 2)", "1");

@@ -384,9 +384,12 @@ pub fn render_key(key: &str) -> String {
     if key.is_empty()
         || key.trim() != key
         || key.contains(": ")
+        || key.contains(" #")
+        || key.contains(['\t', '\n', '\r'])
         || key.ends_with(':')
         || key.starts_with([
-            '#', '-', '?', '&', '*', '!', '[', ']', '{', '}', '"', '\'', ',',
+            '#', '-', '?', '&', '*', '!', '|', '>', '%', '@', '`', '[', ']', '{', '}', '"', '\'',
+            ',',
         ])
     {
         quote(key)
@@ -730,6 +733,20 @@ mod tests {
             render_entry("k", &Value::List(vec!["x".into(), "y".into()]), "\n"),
             "k:\n  - x\n  - y"
         );
+    }
+
+    #[test]
+    fn keys_are_quoted_when_yaml_needs_it() {
+        use super::render_key;
+        for key in ["@type", "a #b", "%x", "|x", ">x", "`x", "a\tb"] {
+            let source = format!("---\ntitle: t\n{}: v\n---\n", render_key(key));
+            let document = crate::markdown::Document::parse(&source, "n");
+            assert_eq!(document.frontmatter.title.as_deref(), Some("t"), "{key:?}");
+            assert!(
+                document.frontmatter.metadata.contains_key(key),
+                "{key:?} missing in {source:?}"
+            );
+        }
     }
 
     #[test]

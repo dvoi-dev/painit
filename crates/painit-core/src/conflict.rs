@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 
 use crate::error::ConflictError;
 use crate::index::{IndexedNote, VaultIndex};
-use crate::markdown::{LinkSpan, WikiLink, markdown_links};
+use crate::markdown::{Document, LinkSpan, WikiLink, markdown_links};
 use crate::note::{ContentDigest, NoteContent, NoteId, NotePath};
+use crate::settings::{Canvas, NodeType};
 
 /// Tracks load-time content digests for open notes.
 #[derive(Debug, Clone, Default)]
@@ -254,6 +255,157 @@ fn plan_redirect(
 pub fn plan_folder_move(index: &VaultIndex, from: &str, to: &str) -> Vec<NoteUpdate> {
     let moved = |path: &str| path.strip_prefix(from).map(|rest| format!("{to}{rest}"));
     relink(index, &moved, BareNames::Keep)
+}
+
+
+/// Rewrites the cards of a `.canvas` file after a note is renamed.
+///
+/// Returns the new canvas JSON when a file card or a wikilink in a text card
+/// pointed at the renamed note, or `None` when nothing changed.
+#[must_use]
+pub fn canvas_update_for_rename(
+    text: &str,
+    index: &VaultIndex,
+    canvas_path: &str,
+    from: &str,
+    to: &str,
+) -> Option<String> {
+    let moved = |path: &str| (path == from).then(|| to.to_owned());
+    relink_canvas(text, index, canvas_path, &moved, BareNames::Rewrite)
+}
+
+/// Rewrites the cards of a `.canvas` file after a folder is moved.
+#[must_use]
+pub fn canvas_update_for_folder_move(
+    text: &str,
+    index: &VaultIndex,
+    canvas_path: &str,
+    from_prefix: &str,
+    to_prefix: &str,
+) -> Option<String> {
+    let moved = |path: &str| {
+        path.strip_prefix(from_prefix)
+            .map(|rest| format!("{to_prefix}{rest}"))
+    };
+    relink_canvas(text, index, canvas_path, &moved, BareNames::Keep)
+}
+
+fn relink_canvas(
+    text: &str,
+    index: &VaultIndex,
+    canvas_path: &str,
+    moved: &dyn Fn(&str) -> Option<String>,
+    bare: BareNames,
+) -> Option<String> {
+    let mut canvas = Canvas::from_json(text).ok()?;
+    let mut changed = false;
+    for node in &mut canvas.nodes {
+        match node.kind {
+            NodeType::File => {
+                let Some(file) = node.file.as_deref() else {
+                    continue;
+                };
+                if let Some(rewritten) = rewrite_canvas_file(index, file, canvas_path, moved) {
+                    node.file = Some(rewritten);
+                    changed = true;
+                }
+            }
+            NodeType::Text => {
+                let Some(card) = node.text.as_deref() else {
+                    continue;
+                };
+                if let Some(rewritten) =
+                    rewrite_canvas_text(card, index, canvas_path, moved, bare)
+                {
+                    node.text = Some(rewritten);
+                    changed = true;
+                }
+            }
+            NodeType::Link | NodeType::Group => {}
+        }
+    }
+    changed.then(|| canvas.to_json())
+}
+
+fn rewrite_canvas_file(
+    index: &VaultIndex,
+    written: &str,
+    canvas_path: &str,
+    moved: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let written = written.trim();
+    let resolved = index.resolve_link_from_path(written, canvas_path)?;
+    let target = moved(resolved.path())?;
+    Some(target)
+}
+
+fn rewrite_canvas_text(
+    text: &str,
+    index: &VaultIndex,
+    canvas_path: &str,
+    moved: &dyn Fn(&str) -> Option<String>,
+    bare: BareNames,
+) -> Option<String> {
+    let document = Document::parse(text, "");
+    if document.links.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut per_line: BTreeMap<u32, Vec<Edit>> = BTreeMap::new();
+    for link in &document.links {
+        if link.span.end <= link.span.start {
+            continue;
+        }
+        let Some(resolved) = index.resolve_link_from_path(&link.target, canvas_path) else {
+            continue;
+        };
+        let from = resolved.path().to_owned();
+        let Some(to) = moved(&from) else {
+            continue;
+        };
+        let written = link.target.trim().replace('\\', "/").to_lowercase();
+        let is_bare = !written.contains('/');
+        if bare == BareNames::Keep && is_bare {
+            continue;
+        }
+        let Some(line) = usize::try_from(link.line)
+            .ok()
+            .and_then(|number| lines.get(number.checked_sub(1)?))
+            .copied()
+        else {
+            continue;
+        };
+        let reach = Reach {
+            from,
+            to,
+            relative: false,
+        };
+        let Some(rewritten) = render_link(link, line, &reach) else {
+            continue;
+        };
+        per_line.entry(link.line).or_default().push(Edit {
+            span: link.span,
+            text: rewritten,
+        });
+    }
+    if per_line.is_empty() {
+        return None;
+    }
+    let mut rewritten = String::with_capacity(text.len());
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            rewritten.push('\n');
+        }
+        let number = u32::try_from(index).map_or(u32::MAX, |offset| offset.saturating_add(1));
+        match per_line.remove(&number) {
+            Some(edits) => {
+                let (text, _) = rewrite_line(line, edits, number)?;
+                rewritten.push_str(&text);
+            }
+            None => rewritten.push_str(line),
+        }
+    }
+    Some(rewritten)
 }
 
 /// Lists the notes whose links [`plan_rename`] would rewrite, without needing
@@ -846,6 +998,15 @@ mod tests {
             .into_iter()
             .find(|update| update.note.as_str().ends_with("src.md"))
             .map(|update| update.rewritten.into_string())
+    }
+
+    #[test]
+    fn probe_rename_leaves_prose_alone() {
+        let src = "[[Alice]]: Robert will do it\n[^1]: Robert said so\n[Note]: Robert is away\n";
+        assert_eq!(
+            renamed(&[("Robert.md", ""), ("src.md", src)], "Robert.md", "Bob.md"),
+            None
+        );
     }
 
     #[test]

@@ -29,7 +29,7 @@ struct Fence {
     clippy::cognitive_complexity,
     reason = "one pass keeps the fence, list and indentation state together"
 )]
-pub(super) fn code_ranges(text: &str) -> Vec<Range<usize>> {
+pub fn code_ranges(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let split = split_document(text);
     let body_start = if split.frontmatter.is_some() {
@@ -92,20 +92,16 @@ pub(super) fn code_ranges(text: &str) -> Vec<Range<usize>> {
         } else {
             (column, rest)
         };
-        let Some(marker @ (b'`' | b'~')) = rest.bytes().next() else {
+        let Some((marker, len)) = fence_marker(rest) else {
             continue;
         };
-        let len = rest.bytes().take_while(|&b| b == marker).count();
-        // A backtick in the info string makes it inline code instead.
-        if len >= 3 && !(marker == b'`' && rest[len..].contains('`')) {
-            fence = Some(Fence {
-                marker,
-                len,
-                quotes,
-                column,
-                start: at,
-            });
-        }
+        fence = Some(Fence {
+            marker,
+            len,
+            quotes,
+            column,
+            start: at,
+        });
     }
     if let Some(open) = fence {
         out.push(open.start..previous_end);
@@ -113,8 +109,18 @@ pub(super) fn code_ranges(text: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// The fence marker and its run length when `rest` starts a fenced code block.
+pub(crate) fn fence_marker(rest: &str) -> Option<(u8, usize)> {
+    let marker @ (b'`' | b'~') = *rest.as_bytes().first()? else {
+        return None;
+    };
+    let len = rest.bytes().take_while(|&b| b == marker).count();
+    // A backtick in the info string makes it inline code instead.
+    (len >= 3 && !(marker == b'`' && rest[len..].contains('`'))).then_some((marker, len))
+}
+
 /// Whether the line starting at `at` is inside one of `ranges`.
-pub(super) fn contains_line(ranges: &[Range<usize>], at: usize) -> bool {
+pub fn contains_line(ranges: &[Range<usize>], at: usize) -> bool {
     let index = ranges.partition_point(|range| range.end < at);
     ranges.get(index).is_some_and(|range| range.start <= at)
 }

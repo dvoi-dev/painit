@@ -14,7 +14,6 @@ use super::{Backlink, BacklinkEdge, IndexedNote, ResolvedTarget, VaultIndex};
 
 /// Read-only view of the name and path tables used to resolve links.
 pub(super) struct LinkLookup<'a> {
-    pub(super) notes: &'a BTreeMap<NoteId, IndexedNote>,
     pub(super) path_to_id: &'a FxHashMap<Arc<str>, NoteId>,
     pub(super) path_index: &'a FxHashMap<String, IdBucket>,
     pub(super) stem_index: &'a FxHashMap<String, IdBucket>,
@@ -49,14 +48,14 @@ impl LinkLookup<'_> {
         }
         for index in [self.title_index, self.alias_index] {
             if let Some(ids) = index.get(key.as_ref()) {
-                return ids.pick_note(self.notes).map(ResolvedTarget::Note);
+                return ids.pick_note().map(ResolvedTarget::Note);
             }
         }
         // Path/stem tiers remain a fallback for names the resolver rejects,
         // such as a bare `.md` target typed without its stem.
         for index in [self.path_index, self.stem_index] {
             if let Some(ids) = index.get(key.as_ref()) {
-                return ids.pick_note(self.notes).map(ResolvedTarget::Note);
+                return ids.pick_note().map(ResolvedTarget::Note);
             }
         }
         None
@@ -234,16 +233,14 @@ impl IdBucket {
     }
 
     /// Chooses the shortest path, then the smallest identifier, from this bucket.
-    fn pick_note(&self, notes: &BTreeMap<NoteId, IndexedNote>) -> Option<NoteId> {
+    fn pick_note(&self) -> Option<NoteId> {
         match self {
             Self::Single(id) => Some(id.clone()),
             Self::Multiple(ids) => ids
                 .iter()
                 .min_by_key(|id| {
-                    let (len, lower) = notes.get(*id).map_or((0, ""), |note| {
-                        (note.path.as_str().len(), &*note.path_lower)
-                    });
-                    (len, lower, *id)
+                    let path = id.as_str();
+                    (path.len(), path.to_ascii_lowercase(), *id)
                 })
                 .cloned(),
         }
@@ -586,7 +583,7 @@ pub(super) enum ResolverKind {
 }
 
 /// Paths that differ only in case, in sorted order.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum CaseVariants {
     One(Arc<str>),
     Many(Vec<Arc<str>>),
@@ -636,7 +633,7 @@ impl CaseVariants {
 }
 
 /// Path indexes implementing the link path resolution rules.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct LinkPathResolver {
     /// Original-case vault-relative paths.
     files: FxHashSet<Arc<str>>,
