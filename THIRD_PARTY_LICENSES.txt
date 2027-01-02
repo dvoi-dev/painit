@@ -12,31 +12,31 @@ Fonts, data files, and adapted code are listed in THIRD_PARTY_NOTICES.md.
 Apache License 2.0 (Apache-2.0)
 
 Used by:
-  cranelift-bforest 0.138.2 - https://crates.io/api/v1/crates/cranelift-bforest/0.138.2/download
+  cranelift-bforest 0.139.1 - https://crates.io/api/v1/crates/cranelift-bforest/0.139.1/download
     Authors: The Cranelift Project Developers;
-  cranelift-codegen-shared 0.138.2 - https://crates.io/api/v1/crates/cranelift-codegen-shared/0.138.2/download
+  cranelift-codegen-shared 0.139.1 - https://crates.io/api/v1/crates/cranelift-codegen-shared/0.139.1/download
     Authors: The Cranelift Project Developers;
-  cranelift-codegen 0.138.2 - https://crates.io/api/v1/crates/cranelift-codegen/0.138.2/download
+  cranelift-codegen 0.139.1 - https://crates.io/api/v1/crates/cranelift-codegen/0.139.1/download
     Authors: The Cranelift Project Developers;
-  cranelift-control 0.138.2 - https://crates.io/api/v1/crates/cranelift-control/0.138.2/download
+  cranelift-control 0.139.1 - https://crates.io/api/v1/crates/cranelift-control/0.139.1/download
     Authors: The Cranelift Project Developers;
-  cranelift-entity 0.138.2 - https://crates.io/api/v1/crates/cranelift-entity/0.138.2/download
+  cranelift-entity 0.139.1 - https://crates.io/api/v1/crates/cranelift-entity/0.139.1/download
     Authors: The Cranelift Project Developers;
-  cranelift-frontend 0.138.2 - https://crates.io/api/v1/crates/cranelift-frontend/0.138.2/download
+  cranelift-frontend 0.139.1 - https://crates.io/api/v1/crates/cranelift-frontend/0.139.1/download
     Authors: The Cranelift Project Developers;
-  cranelift-native 0.138.2 - https://crates.io/api/v1/crates/cranelift-native/0.138.2/download
+  cranelift-native 0.139.1 - https://crates.io/api/v1/crates/cranelift-native/0.139.1/download
     Authors: The Cranelift Project Developers;
   regalloc2 0.15.4 - https://crates.io/api/v1/crates/regalloc2/0.15.4/download
     Authors: Chris Fallin <chris@cfallin.org>; Mozilla SpiderMonkey Developers;
   target-lexicon 0.13.6 - https://crates.io/api/v1/crates/target-lexicon/0.13.6/download
     Authors: Dan Gohman <sunfish@mozilla.com>;
-  wasmtime-environ 51.0.2 - https://crates.io/api/v1/crates/wasmtime-environ/51.0.2/download
+  wasmtime-environ 52.0.1 - https://crates.io/api/v1/crates/wasmtime-environ/52.0.1/download
     Authors: The Wasmtime Project Developers;
-  wasmtime-internal-cranelift 51.0.2 - https://crates.io/api/v1/crates/wasmtime-internal-cranelift/51.0.2/download
+  wasmtime-internal-cranelift 52.0.1 - https://crates.io/api/v1/crates/wasmtime-internal-cranelift/52.0.1/download
     Authors: The Wasmtime Project Developers;
-  wasmtime-internal-unwinder 51.0.2 - https://crates.io/api/v1/crates/wasmtime-internal-unwinder/51.0.2/download
+  wasmtime-internal-unwinder 52.0.1 - https://crates.io/api/v1/crates/wasmtime-internal-unwinder/52.0.1/download
     Authors: The Wasmtime Project Developers;
-  wasmtime 51.0.2 - https://crates.io/api/v1/crates/wasmtime/51.0.2/download
+  wasmtime 52.0.1 - https://crates.io/api/v1/crates/wasmtime/52.0.1/download
     Authors: The Wasmtime Project Developers;
 
 
@@ -909,29 +909,29 @@ Used by:
     Authors: Alex Butler <alexheretic@gmail.com>;
   ab_glyph_rasterizer 0.1.10 - https://crates.io/api/v1/crates/ab_glyph_rasterizer/0.1.10/download
     Authors: Alex Butler <alexheretic@gmail.com>;
-  cranelift-assembler-x64 0.138.2 - https://crates.io/api/v1/crates/cranelift-assembler-x64/0.138.2/download
-  cranelift-bitset 0.138.2 - https://crates.io/api/v1/crates/cranelift-bitset/0.138.2/download
+  cranelift-assembler-x64 0.139.1 - https://crates.io/api/v1/crates/cranelift-assembler-x64/0.139.1/download
+  cranelift-bitset 0.139.1 - https://crates.io/api/v1/crates/cranelift-bitset/0.139.1/download
     Authors: The Cranelift Project Developers;
   owned_ttf_parser 0.25.3 - https://crates.io/api/v1/crates/owned_ttf_parser/0.25.3/download
     Authors: Alex Butler <alexheretic@gmail.com>;
-  pulley-interpreter 51.0.2 - https://crates.io/api/v1/crates/pulley-interpreter/51.0.2/download
+  pulley-interpreter 52.0.1 - https://crates.io/api/v1/crates/pulley-interpreter/52.0.1/download
     Authors: The Pulley Project Developers;
-  pulley-macros 51.0.2 - https://crates.io/api/v1/crates/pulley-macros/51.0.2/download
+  pulley-macros 52.0.1 - https://crates.io/api/v1/crates/pulley-macros/52.0.1/download
   ryu 1.0.23 - https://crates.io/api/v1/crates/ryu/1.0.23/download
     Authors: David Tolnay <dtolnay@gmail.com>;
   spirv 0.4.0+sdk-1.4.341.0 - https://crates.io/api/v1/crates/spirv/0.4.0+sdk-1.4.341.0/download
     Authors: Lei Zhang <antiagainst@gmail.com>;
-  wasmtime-internal-component-macro 51.0.2 - https://crates.io/api/v1/crates/wasmtime-internal-component-macro/51.0.2/download
+  wasmtime-internal-component-macro 52.0.1 - https://crates.io/api/v1/crates/wasmtime-internal-component-macro/52.0.1/download
     Authors: The Wasmtime Project Developers;
-  wasmtime-internal-component-util 51.0.2 - https://crates.io/api/v1/crates/wasmtime-internal-component-util/51.0.2/download
+  wasmtime-internal-component-util 52.0.1 - https://crates.io/api/v1/crates/wasmtime-internal-component-util/52.0.1/download
     Authors: The Wasmtime Project Developers;
-  wasmtime-internal-core 51.0.2 - https://crates.io/api/v1/crates/wasmtime-internal-core/51.0.2/download
+  wasmtime-internal-core 52.0.1 - https://crates.io/api/v1/crates/wasmtime-internal-core/52.0.1/download
     Authors: The Wasmtime Project Developers;
-  wasmtime-internal-jit-icache-coherence 51.0.2 - https://crates.io/api/v1/crates/wasmtime-internal-jit-icache-coherence/51.0.2/download
+  wasmtime-internal-jit-icache-coherence 52.0.1 - https://crates.io/api/v1/crates/wasmtime-internal-jit-icache-coherence/52.0.1/download
     Authors: The Wasmtime Project Developers;
-  wasmtime-internal-versioned-export-macros 51.0.2 - https://crates.io/api/v1/crates/wasmtime-internal-versioned-export-macros/51.0.2/download
+  wasmtime-internal-versioned-export-macros 52.0.1 - https://crates.io/api/v1/crates/wasmtime-internal-versioned-export-macros/52.0.1/download
     Authors: The Wasmtime Project Developers;
-  wasmtime-internal-wit-bindgen 51.0.2 - https://crates.io/api/v1/crates/wasmtime-internal-wit-bindgen/51.0.2/download
+  wasmtime-internal-wit-bindgen 52.0.1 - https://crates.io/api/v1/crates/wasmtime-internal-wit-bindgen/52.0.1/download
     Authors: The Wasmtime Project Developers;
 
 Apache License
@@ -9308,22 +9308,20 @@ Used by:
     Authors: Simon Sapin <simon.sapin@exyr.org>; Martin Algesten <martin@algesten.se>;
   waker-fn 1.2.0 - https://crates.io/api/v1/crates/waker-fn/1.2.0/download
     Authors: Stjepan Glavina <stjepang@gmail.com>;
-  wasm-encoder 0.263.0 - https://crates.io/api/v1/crates/wasm-encoder/0.263.0/download
-    Authors: Nick Fitzgerald <fitzgen@gmail.com>;
   wasm-encoder 0.264.0 - https://crates.io/api/v1/crates/wasm-encoder/0.264.0/download
     Authors: Nick Fitzgerald <fitzgen@gmail.com>;
-  wasm-metadata 0.263.0 - https://crates.io/api/v1/crates/wasm-metadata/0.263.0/download
-  wasmparser 0.263.0 - https://crates.io/api/v1/crates/wasmparser/0.263.0/download
+  wasm-metadata 0.264.0 - https://crates.io/api/v1/crates/wasm-metadata/0.264.0/download
+  wasmparser 0.264.0 - https://crates.io/api/v1/crates/wasmparser/0.264.0/download
     Authors: Yury Delendik <ydelendik@mozilla.com>;
-  wasmprinter 0.263.0 - https://crates.io/api/v1/crates/wasmprinter/0.263.0/download
+  wasmprinter 0.264.0 - https://crates.io/api/v1/crates/wasmprinter/0.264.0/download
     Authors: Alex Crichton <alex@alexcrichton.com>;
   wast 264.0.0 - https://crates.io/api/v1/crates/wast/264.0.0/download
     Authors: Alex Crichton <alex@alexcrichton.com>;
   wat 1.264.0 - https://crates.io/api/v1/crates/wat/1.264.0/download
     Authors: Alex Crichton <alex@alexcrichton.com>;
-  wit-component 0.263.0 - https://crates.io/api/v1/crates/wit-component/0.263.0/download
+  wit-component 0.264.0 - https://crates.io/api/v1/crates/wit-component/0.264.0/download
     Authors: Peter Huene <peter@huene.dev>;
-  wit-parser 0.263.0 - https://crates.io/api/v1/crates/wit-parser/0.263.0/download
+  wit-parser 0.264.0 - https://crates.io/api/v1/crates/wit-parser/0.264.0/download
     Authors: Alex Crichton <alex@alexcrichton.com>;
   zbus-lockstep-macros 0.5.2 - https://crates.io/api/v1/crates/zbus-lockstep-macros/0.5.2/download
     Authors: Luuk van der Duim <luukvanderduim@gmail.com>;
