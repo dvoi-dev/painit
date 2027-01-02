@@ -1063,6 +1063,7 @@ fn download_attachments_aborts_when_the_vault_changes(cx: &mut gpui::TestAppCont
                 obsidian_plugins: Vec::new(),
                 settings: VaultSettings::default(),
                 keychain: painit_core::Keychain::default(),
+            keychain_error: None,
                 diagnostics: Vec::new(),
                 cache_meta: BTreeMap::new(),
                 cache_stats: CacheLoadStats::default(),

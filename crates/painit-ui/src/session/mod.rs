@@ -236,6 +236,8 @@ pub struct VaultSnapshot {
     pub settings: VaultSettings,
     /// Keychain loaded from the application configuration directory.
     pub keychain: Keychain,
+    /// Why the keychain could not be loaded, when it could not.
+    pub keychain_error: Option<String>,
     /// Non-fatal notes that could not be read.
     pub diagnostics: Vec<String>,
     /// Per-note fingerprint and digest metadata from cache reconciliation.
@@ -254,6 +256,7 @@ impl std::fmt::Debug for VaultSnapshot {
             .field("obsidian_plugin_count", &self.obsidian_plugins.len())
             .field("settings_diagnostics", &self.settings.diagnostics)
             .field("secret_count", &self.keychain.names().count())
+            .field("keychain_error", &self.keychain_error)
             .field("diagnostics", &self.diagnostics)
             .field("cache_meta", &self.cache_meta)
             .field("cache_stats", &self.cache_stats)
@@ -351,6 +354,8 @@ struct VaultContext {
     feed: Option<Arc<dyn ChangeFeed>>,
     settings: VaultSettings,
     keychain: Keychain,
+    /// Why the keychain could not be loaded while the vault was opened.
+    keychain_error: Option<String>,
     search: RefCell<SearchCache>,
     /// Bumped whenever a canvas is saved or reloaded so the search cache
     /// re-reads its text cards.
@@ -952,7 +957,13 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
     let plugins = backend.discover_plugins(Some(&root), &roots);
     let obsidian_plugins = backend.obsidian_plugin_manifests(Some(&root));
     let settings = backend.load_vault_settings(&root);
-    let keychain = backend.load_keychain(&root);
+    let (keychain, keychain_error) = match backend.load_keychain(&root) {
+        Ok(keychain) => (keychain, None),
+        Err(error) => {
+            tracing::warn!(%error, vault = %root.display(), "could not load the keychain");
+            (Keychain::default(), Some(error.to_string()))
+        }
+    };
     Ok(VaultSnapshot {
         vault,
         index,
@@ -960,6 +971,7 @@ pub fn load_vault(backend: &dyn UiBackend, root: PathBuf) -> Result<VaultSnapsho
         obsidian_plugins,
         settings,
         keychain,
+        keychain_error,
         diagnostics,
         cache_meta,
         cache_stats: stats,

@@ -124,6 +124,13 @@ impl WorkspaceView {
                 })
                 .collect()
         };
+        let mut rows = rows;
+        if let Some(error) = self.session.keychain_error() {
+            rows.insert(
+                0,
+                self.settings_diagnostics_card("Keychain could not be loaded", vec![error]),
+            );
+        }
         self.settings_card(
             Some((
                 "Secrets",

@@ -68,6 +68,7 @@ impl Session {
             feed,
             settings: snapshot.settings,
             keychain: snapshot.keychain,
+            keychain_error: snapshot.keychain_error,
             search: RefCell::new(SearchCache::default()),
             canvas_generation: 0,
             cache_meta: snapshot.cache_meta,

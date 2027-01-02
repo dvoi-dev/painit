@@ -102,26 +102,25 @@ impl Session {
 
     /// Replaces the in-memory per-vault configuration and writes it back.
     ///
-    /// Writes merge into `<vault>/.painit/*.json`, so unknown keys and
-    /// unchanged values keep their bytes.
+    /// Only the documents whose value differs from the loaded configuration are
+    /// written, and each of them merges into the file as it is on disk now, so
+    /// unknown keys, unchanged values, and edits another tool made while the
+    /// vault was open keep their bytes.
     ///
     /// # Errors
     ///
     /// Returns [`SessionError::NoVault`] without an open vault and
     /// [`SessionError::Backend`] when the write fails.
     pub fn update_vault_settings(&mut self, settings: VaultSettings) -> Result<(), SessionError> {
-        let root = self
-            .vault
-            .as_ref()
-            .ok_or(SessionError::NoVault)?
-            .vault
-            .root()
-            .to_path_buf();
-        self.backend
-            .save_vault_settings(&root, &settings)
+        let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+        let root = context.vault.root().to_path_buf();
+        let previous = context.settings.clone();
+        let saved = self
+            .backend
+            .save_vault_settings(&root, &previous, &settings)
             .map_err(SessionError::Backend)?;
         if let Some(context) = self.vault.as_mut() {
-            context.settings = settings;
+            context.settings = saved;
         }
         self.refresh_exclude_rules();
         self.rebuild_commands();
@@ -271,6 +270,14 @@ impl Session {
             })
     }
 
+    /// Why the keychain could not be loaded while the vault was opened.
+    #[must_use]
+    pub fn keychain_error(&self) -> Option<String> {
+        self.vault
+            .as_ref()
+            .and_then(|context| context.keychain_error.clone())
+    }
+
     /// Replaces the in-memory keychain and writes it to the application
     /// configuration directory.
     ///
@@ -291,6 +298,7 @@ impl Session {
             .map_err(SessionError::Backend)?;
         if let Some(context) = self.vault.as_mut() {
             context.keychain = keychain;
+            context.keychain_error = None;
         }
         self.status = "Saved keychain".to_owned();
         Ok(())
@@ -298,18 +306,15 @@ impl Session {
 
     /// Saves settings through the backend without replacing the status line.
     fn save_settings_silently(&mut self, settings: VaultSettings) -> Result<(), SessionError> {
-        let root = self
-            .vault
-            .as_ref()
-            .ok_or(SessionError::NoVault)?
-            .vault
-            .root()
-            .to_path_buf();
-        self.backend
-            .save_vault_settings(&root, &settings)
+        let context = self.vault.as_ref().ok_or(SessionError::NoVault)?;
+        let root = context.vault.root().to_path_buf();
+        let previous = context.settings.clone();
+        let saved = self
+            .backend
+            .save_vault_settings(&root, &previous, &settings)
             .map_err(SessionError::Backend)?;
         if let Some(context) = self.vault.as_mut() {
-            context.settings = settings;
+            context.settings = saved;
         }
         self.refresh_exclude_rules();
         Ok(())

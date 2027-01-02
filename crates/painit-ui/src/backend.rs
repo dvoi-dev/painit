@@ -922,11 +922,16 @@ pub trait UiBackend: Send + Sync + 'static {
         VaultSettings::default()
     }
 
-    /// Persists the per-vault `.painit` configuration.
+    /// Persists the change from `previous` to `settings` in the per-vault
+    /// configuration.
     ///
-    /// Implementations merge into the documents already on disk so unchanged
-    /// keys keep their bytes. The default accepts the write without persisting
-    /// anything.
+    /// `previous` is the configuration the session loaded, so an implementation
+    /// writes only the documents this change touched, and merges each of them
+    /// into the file as it is on disk now. Another tool's edits since the vault
+    /// was opened therefore stay. The returned settings are the configuration
+    /// as the files have it after the write, which the session keeps so a later
+    /// change is diffed against what is really there. The default accepts the
+    /// write without persisting anything.
     ///
     /// # Errors
     ///
@@ -934,17 +939,22 @@ pub trait UiBackend: Send + Sync + 'static {
     fn save_vault_settings(
         &self,
         _root: &Path,
-        _settings: &VaultSettings,
-    ) -> Result<(), BackendError> {
-        Ok(())
+        _previous: &VaultSettings,
+        settings: &VaultSettings,
+    ) -> Result<VaultSettings, BackendError> {
+        Ok(settings.clone())
     }
 
     /// Loads the keychain of the vault at `root`.
     ///
     /// The default returns an empty keychain so headless test backends and
     /// read-only compositions keep working without a keychain.
-    fn load_keychain(&self, _root: &Path) -> Keychain {
-        Keychain::default()
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when the keychain cannot be read or parsed.
+    fn load_keychain(&self, _root: &Path) -> Result<Keychain, BackendError> {
+        Ok(Keychain::default())
     }
 
     /// Persists the keychain of the vault at `root`.

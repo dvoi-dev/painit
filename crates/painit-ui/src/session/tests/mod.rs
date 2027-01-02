@@ -213,6 +213,7 @@ fn setup_folder_session() -> (Arc<MockBackend>, Session, NoteId, NoteId, NoteId)
             obsidian_plugins: Vec::new(),
             settings: VaultSettings::default(),
             keychain: painit_core::Keychain::default(),
+            keychain_error: None,
             diagnostics: Vec::new(),
             cache_meta: BTreeMap::new(),
             cache_stats: CacheLoadStats::default(),
