@@ -135,7 +135,7 @@ See the [architecture overview](docs/architecture/overview.md) and the [architec
 
 ## Contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md) first; it links the workflow, commit conventions, and engineering standards. [AGENTS.md](AGENTS.md) holds the rules for automated agents. Architecture changes are recorded as [ADRs](docs/adr/README.md). Report security problems privately as described in [SECURITY.md](SECURITY.md).
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first. It covers setup, pull requests, commits, review, and the engineering standards. [AGENTS.md](AGENTS.md) holds the rules for the owner's automated agents. Architecture changes are recorded as [ADRs](docs/adr/README.md). Report security problems privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
