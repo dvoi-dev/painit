@@ -39,7 +39,7 @@ In a [measured comparison](docs/performance/obsidian-vs-painit.md) on a 2,000-no
 
 ### Out of scope
 
-Cloud sync, user accounts, real-time collaboration, mobile apps, and an embedded browser or JavaScript runtime are not planned.
+Cloud sync, user accounts, real-time collaboration, mobile apps, and an embedded browser or JavaScript runtime are not planned. A [self-hosted sync server](docs/roadmap.md) for your own vaults is on the roadmap.
 
 ## Install
 
