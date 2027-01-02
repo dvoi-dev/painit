@@ -7,9 +7,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2027-01-02
+
 ### Added
 
 - Plugin development: `painit plugin new` scaffolds declarative and Wasm plugins, `painit plugin install` and the Settings install dialog accept folders, ZIP archives, and URLs, and plugin folder changes reload live (with `--dev-plugin` reloading a development plugin without a new permission prompt).
+- add Callout Studio callouts and plugin keychain secrets (f962725)
+- plugins: scaffold plugins, install from ZIP or URL, and hot reload (88bd1aa)
+- ui: select table cells and delete rows, columns, and cells (21cb172)
+
+### Fixed
+
+- lint: satisfy strict clippy across workspace targets (85e3a3e)
+- lint: resolve clippy and dead-code warnings from the review fixes (c95a312)
+- plugins: reuse cached transforms for previews and task toggles (82aea69)
+- keychain: never show a stored secret in the edit dialog (7924aae)
+- preview: key details folds on a parse ordinal (47473cd)
+- export: write HTML exports under a free name (aaf779a)
+- editor: keep table cell separators when deleting a word (ea961a1)
+- plugins: compute Wasm transforms and command checks off the UI thread (089b989)
+- graph: clamp extreme force settings from graph.json (a3a1811)
+- lint: exempt tests from the panic lint like unwrap and expect (0fab467)
+- actions: guard web clip completion and block restart during replacement (ada6582)
+- settings: surface keychain load failures and keep disk config changes (3a0594f)
+- app: merge only changed settings, surface keychain load errors and avoid plugin lock filtering (4070e9e)
+- hotkeys: keep user overrides above defaults and stop recording on close (cc40317)
+- canvas: reset shared card editor history between cards (4c45f99)
+- agent: refuse CLI and MCP writes over unseen on-disk changes (838fff6)
+- preview: toggle tasks on the owning note, protect PDF sidecars and keep replaced text (3defeb6)
+- preview: parse every tab's preview when stacked tabs are shown (8534c86)
+- ui: refresh sidebar panes off the UI thread and keep them vault-scoped (20dafee)
+- views: honour Bases types and YAML casing, cull graph labels, step graph privately (1a826f9)
+- canvas: relink canvas cards on rename and move, and export off the UI thread (df31417)
+- composer: refuse extracting a selection that changed while the picker was open (ab11ebd)
+- preview: hide code fences inside comments and resolve PDF embeds from the note (73552cf)
+- platform: make settings writes merge fresh disk config and refuse unreadable keychains (1dd8d55)
+- rich: read filled stroked text once, invert stencil masks and cap outline titles (7c5c862)
+- settings: persist unpinning the last command palette pin (2e455a3)
+- core: resolve the remaining core review findings (afef1bc)
+- canvas: cap the undo history at 100 steps (67982f0)
+- paste: count indented fences inside pasted code blocks (6ed13a5)
+- refactor: replace every match in vault-wide regex edits (407f439)
+- plugins: keep other plugins running when one fails, and keep plugin data (0c118b5)
+- archive: keep colon names in backups and exports, report skipped entries (b007d54)
+- watcher: keep a removal after a note is recreated and deleted in one batch (cf804ba)
+- plugins: ignore data file temp writes when watching plugin roots (0ebd80b)
+- platform: make note encryption durable and keep file modes (075925d)
+- search: report overlapping frontmatter tag matches again (c1886a3)
+- diagnostics: still find HTML attributes that span lines (c15aa77)
+- platform: clear plaintext recovery snapshots when encrypting (f778f6e)
+- platform: stop foreign git repositories from running programs (e05b70c)
+- suggest: do not highlight a callout row with an alias match's ranges (d3d46c5)
+- bases: support the two-digit week-year tokens in format() (c2b5300)
+- search: highlight single-quoted frontmatter property keys (b650ced)
+- diagnostics: ignore HTML attributes inside fenced code (1b5f986)
+- attachments: skip code fences the way the Markdown parser does (068cef5)
+- editor: treat underscore as a word character for snippet triggers (18d53af)
+- search: highlight frontmatter tags ignoring case (7ddaf67)
+- callouts: honour aliases, palette overrides, hex metadata, and parser fences (d236659)
+- lint: make the workspace clippy-clean again (d45d0eb)
+- callouts: keep settings accents and CSS export theme-aware (dcca00f)
+- callouts: resolve light/dark palettes, refresh Live Preview, and keep links (e9fcc2c)
+- keychain: redact secret values in Debug and reject rename collisions (65f0b9c)
+- icons: update the registered icon count test (c7859c3)
+- ui: keep Live Preview table rows tall enough for spaces and images (5019ba9)
+
+### Changed
+
+- bump fancy-regex from 0.21.0 to 0.22.0 (#345) (2140dcd)
+- bump x11rb from 0.13.2 to 0.14.0 (#343) (cd67c5d)
+- bump wasmtime from 51.0.2 to 52.0.1 (#344) (1fee488)
+- repo: point project links at DamavoiZ/painit (932ec74)
+- bump harfrust from 0.12.0 to 0.16.2 (#338) (ec9ac7c)
+- bump the cargo-minor-patch group with 8 updates (#337) (c92a6e9)
+- deps: update zbus and zgvariant for RUSTSEC-2026-0752 and RUSTSEC-2026-0751 (35734bd)
+- ui: tighten table cell selection menu and tests (375f298)
+- ui: share inline widget metrics between renderer and table geometry (703b3d1)
 
 ## [0.16.11] - 2026-12-30
 
