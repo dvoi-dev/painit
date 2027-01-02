@@ -155,4 +155,4 @@ Additional 5,000-note v2 measurements:
 - [x] Implement `painit-core::index_cache`, `painit-platform::IndexCacheStore`, UI hooks, and `DesktopBackend` integration.
 - [x] Upgrade to v2 metadata-only snapshots (`xxh3_128` 40-byte framing), lazy/background body hydration, and parallel scan/reconciliation/index construction, and record `--release` 1k and 5k benchmarks.
 - [x] Update [docs/architecture/overview.md](../architecture/overview.md), [docs/adr/README.md](README.md), [docs/roadmap.md](../roadmap.md), and [CHANGELOG.md](../../CHANGELOG.md).
-- [ ] Add an automated 5,000-note performance test suite entry tracked in [docs/roadmap.md](../roadmap.md).
+- [x] Add an automated 5,000-note performance test suite entry tracked in [docs/roadmap.md](../roadmap.md). The suite is `crates/painit-core/tests/vault_5000.rs`, and CI enforces its time and memory budgets.
