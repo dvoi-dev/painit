@@ -44,7 +44,7 @@ The question is **which crates to adopt, where the boundary sits, and what must 
 | Math fonts | `ratex-katex-fonts` | `=0.1.16` | Embeds the KaTeX faces (SIL OFL); no system font lookup |
 | Glyph raster | `ab_glyph` | `0.2` | Rasterizes KaTeX glyphs at device size and subpixel offset |
 | Mermaid | `limu` | `=0.2.2` (exact) | Pele-compatible diagram scenes: shapes, paths, text runs |
-| Text measurement | `harfrust` | `0.12` | HarfBuzz-compatible shaping for diagram labels |
+| Text measurement | `harfrust` | `0.16` | HarfBuzz-compatible shaping for diagram labels |
 | PDF | `hayro` | `0.10` | Pure-Rust PDF parsing and rasterization with embedded standard fonts and CMaps |
 
 Acceptance criteria, checked against the shipped `painit-rich`:
