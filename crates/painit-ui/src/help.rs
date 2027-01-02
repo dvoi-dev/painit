@@ -33,11 +33,11 @@ pub fn bind_keys(cx: &mut App) {
 pub const WEBSITE_URL: &str = "https://painit.damavoi.me/";
 /// The project manual: painit's README, the help page for a repository-first
 /// project.
-pub const MANUAL_URL: &str = "https://github.com/dvoi-dev/painit#readme";
+pub const MANUAL_URL: &str = "https://github.com/DamavoiZ/painit#readme";
 /// The source repository.
-pub const SOURCE_URL: &str = "https://github.com/dvoi-dev/painit";
+pub const SOURCE_URL: &str = "https://github.com/DamavoiZ/painit";
 /// The issue tracker.
-pub const ISSUES_URL: &str = "https://github.com/dvoi-dev/painit/issues";
+pub const ISSUES_URL: &str = "https://github.com/DamavoiZ/painit/issues";
 /// What a row's button asks the host to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HelpAction {

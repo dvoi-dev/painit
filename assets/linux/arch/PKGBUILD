@@ -10,7 +10,7 @@ pkgver=0.8.0.r0.g0000000
 pkgrel=1
 pkgdesc='Knowledge base for folders of Markdown notes, compatible with Obsidian vaults'
 arch=('x86_64' 'aarch64')
-url='https://github.com/dvoi-dev/painit'
+url='https://github.com/DamavoiZ/painit'
 license=('MIT')
 depends=(
   'fontconfig'

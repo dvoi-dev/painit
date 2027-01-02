@@ -382,12 +382,12 @@ class HelpersTests(unittest.TestCase):
 
     def test_repo_slug_parses_common_remotes(self) -> None:
         self.assertEqual(
-            release_next.repo_slug_from_url("https://github.com/dvoi-dev/painit.git"),
-            "dvoi-dev/painit",
+            release_next.repo_slug_from_url("https://github.com/DamavoiZ/painit.git"),
+            "DamavoiZ/painit",
         )
         self.assertEqual(
-            release_next.repo_slug_from_url("git@github.com:dvoi-dev/painit.git"),
-            "dvoi-dev/painit",
+            release_next.repo_slug_from_url("git@github.com:DamavoiZ/painit.git"),
+            "DamavoiZ/painit",
         )
 
 

@@ -30,9 +30,9 @@
     <binary>painit</binary>
     <id>painit.desktop</id>
   </provides>
-  <url type="homepage">https://github.com/dvoi-dev/painit</url>
-  <url type="bugtracker">https://github.com/dvoi-dev/painit/issues</url>
-  <url type="vcs-browser">https://github.com/dvoi-dev/painit</url>
+  <url type="homepage">https://github.com/DamavoiZ/painit</url>
+  <url type="bugtracker">https://github.com/DamavoiZ/painit/issues</url>
+  <url type="vcs-browser">https://github.com/DamavoiZ/painit</url>
   <categories>
     <category>Office</category>
   </categories>

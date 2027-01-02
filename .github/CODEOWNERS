@@ -1,16 +1,16 @@
 # Default repository owner for all files not matched by a more specific rule.
-* @dvoi-dev
+* @DamavoiZ
 
 # Governance, agent instructions, and rules
-/AGENTS.md @dvoi-dev
-/docs/rules/ @dvoi-dev
-/docs/adr/ @dvoi-dev
+/AGENTS.md @DamavoiZ
+/docs/rules/ @DamavoiZ
+/docs/adr/ @DamavoiZ
 
 # GitHub automation, templates, and CI workflows
-/.github/ @dvoi-dev
+/.github/ @DamavoiZ
 
 # Repository scripts and verification tooling
-/scripts/ @dvoi-dev
+/scripts/ @DamavoiZ
 
 # Rust workspace crates
-/crates/ @dvoi-dev
+/crates/ @DamavoiZ
