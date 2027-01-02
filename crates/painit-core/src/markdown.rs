@@ -574,7 +574,7 @@ impl Document {
                 let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
                 scanned.clear();
                 scan_links_into(line, line, line_number, &mut scanned);
-                for mut parsed in scanned.drain(..) {
+                for mut parsed in std::mem::take(&mut scanned) {
                     warnings.append(&mut parsed.warnings);
                     links.push(parsed.link);
                 }

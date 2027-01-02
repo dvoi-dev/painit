@@ -29,6 +29,7 @@ struct Fence {
     clippy::cognitive_complexity,
     reason = "one pass keeps the fence, list and indentation state together"
 )]
+#[must_use]
 pub fn code_ranges(text: &str) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let split = split_document(text);
@@ -120,6 +121,7 @@ pub(crate) fn fence_marker(rest: &str) -> Option<(u8, usize)> {
 }
 
 /// Whether the line starting at `at` is inside one of `ranges`.
+#[must_use]
 pub fn contains_line(ranges: &[Range<usize>], at: usize) -> bool {
     let index = ranges.partition_point(|range| range.end < at);
     ranges.get(index).is_some_and(|range| range.start <= at)

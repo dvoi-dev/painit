@@ -1,5 +1,9 @@
 //! Find and replace over the text area.
-#![allow(clippy::wildcard_imports, reason = "shares the text area's imports")]
+#![allow(
+    clippy::wildcard_imports,
+    clippy::redundant_pub_crate,
+    reason = "shares the text area's imports and its cell helper is crate-visible"
+)]
 
 use super::*;
 

@@ -713,7 +713,9 @@ impl WorkspaceView {
                     (None, FileTreeStep::Next) => 0,
                     (None, FileTreeStep::Previous) => len - 1,
                 };
-                let (row_index, selection) = selections[next].clone();
+                let Some((row_index, selection)) = selections.get(next).cloned() else {
+                    return;
+                };
                 self.file_selection = Some(selection);
                 self.file_tree_scroll
                     .scroll_to_item(row_index, gpui::ScrollStrategy::Nearest);

@@ -189,7 +189,7 @@ fn entry_items(text: &str, entry: &Property) -> Vec<String> {
 }
 
 /// Whether a property value is empty, including a template placeholder.
-fn is_empty_value(value: &Value) -> bool {
+const fn is_empty_value(value: &Value) -> bool {
     matches!(value, Value::Empty)
 }
 

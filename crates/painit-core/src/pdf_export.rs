@@ -919,7 +919,7 @@ mod tests {
                 ("after".to_owned(), Font::Italic),
             ]
         );
-        assert!(!plain("> ```\n> %%kept%%\n> ```\n").is_empty());
+        assert_ne!(plain("> ```\n> %%kept%%\n> ```\n"), "");
         assert!(plain("> ```\n> %%kept%%\n> ```\n").contains("%%kept%%"));
     }
 

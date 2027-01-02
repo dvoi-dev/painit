@@ -433,7 +433,7 @@ impl WorkspaceView {
             index,
             excluded,
             backend: Arc::clone(self.session.backend()),
-            root: self.session.vault_root().map(|root| root.to_path_buf()),
+            root: self.session.vault_root().map(std::path::Path::to_path_buf),
         });
         self.sidebar_cache.index_snapshot = Some((key, Arc::clone(&snapshot)));
         Some(snapshot)

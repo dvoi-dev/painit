@@ -357,8 +357,8 @@ fn frontmatter_wikilinks_are_document_links() {
         .map(|link| link.target.as_str())
         .collect();
     assert_eq!(targets, ["Project", "Other"]);
-    assert_eq!(document.links[0].line, 2);
-    assert_eq!(document.links[1].line, 4);
+    assert_eq!(document.links.first().map(|link| link.line), Some(2));
+    assert_eq!(document.links.get(1).map(|link| link.line), Some(4));
 }
 
 #[test]
@@ -367,7 +367,7 @@ fn fences_in_list_items_are_code() {
     assert_eq!(document.links.len(), 1);
     assert!(document.has_tag("real"));
     let nested = Document::parse("1. s\n\n    ```\n    [[x]]\n    ```\n", "n");
-    assert!(nested.links.is_empty());
+    assert_eq!(nested.links.len(), 0);
 }
 
 #[test]

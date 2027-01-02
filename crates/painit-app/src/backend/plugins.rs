@@ -1,7 +1,8 @@
 //! Plugin runtime state, permissions, installation, and catalog discovery.
 #![allow(
     clippy::wildcard_imports,
-    reason = "shares the desktop backend's imports"
+    clippy::items_after_test_module,
+    reason = "shares the desktop backend's imports; plugin tests sit beside their helpers"
 )]
 
 use super::*;

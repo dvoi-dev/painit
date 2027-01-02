@@ -1,5 +1,10 @@
 //! Cached contents of the sidebar panes and the keys that make them stale.
 
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "crate-visible cache keys live in this private module"
+)]
+
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;

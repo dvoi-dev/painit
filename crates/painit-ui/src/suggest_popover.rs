@@ -64,6 +64,12 @@ impl SuggestPopover {
         self.selected
     }
 
+    /// Returns the visible rows in display order.
+    #[must_use]
+    pub fn rows(&self) -> &[Suggestion] {
+        &self.rows
+    }
+
     /// Returns a row by index.
     #[must_use]
     pub fn row(&self, index: usize) -> Option<&Suggestion> {

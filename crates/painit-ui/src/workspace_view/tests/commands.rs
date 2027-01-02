@@ -1030,13 +1030,10 @@ fn an_accepted_link_suggestion_in_a_table_cell_keeps_the_row_whole(cx: &mut gpui
         view.refresh_suggestions(cx);
     });
     let alias_row = view.read_with(cx, |view, _| {
-        (0..)
-            .take_while(|index| view.suggest_popover.row(*index).is_some())
-            .find(|index| {
-                view.suggest_popover
-                    .row(*index)
-                    .is_some_and(|row| matches!(row.item, painit_core::suggest::Item::Alias { .. }))
-            })
+        view.suggest_popover
+            .rows()
+            .iter()
+            .position(|row| matches!(row.item, painit_core::suggest::Item::Alias { .. }))
             .expect("an alias row")
     });
     view.update(cx, |view, cx| {

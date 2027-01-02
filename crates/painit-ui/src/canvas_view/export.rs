@@ -7,10 +7,11 @@
 //! margin, its background and dot grid, groups, edges, cards, and labels.
 
 #![allow(
+    clippy::redundant_pub_crate,
     clippy::many_single_char_names,
     clippy::suboptimal_flops,
     clippy::while_float,
-    reason = "the renderer keeps textbook geometry names and product-sum formulas"
+    reason = "the renderer keeps textbook geometry names and its request is crate-visible through a private module"
 )]
 
 use std::collections::HashMap;

@@ -1478,9 +1478,7 @@ pub(super) fn task_source_line(source: &str, transformed: &str, line: usize) -> 
         return Some(line);
     }
     let text = transformed.split('\n').nth(index)?;
-    if with_toggled_task(text, 1).is_none() {
-        return None;
-    }
+    with_toggled_task(text, 1)?;
     let mut matching = source
         .split('\n')
         .enumerate()

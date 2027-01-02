@@ -81,14 +81,20 @@ fn alias_links_resolve_like_a_full_rebuild() {
     let id = NoteId::new("long/path/name.md").expect("id");
     let outgoing = index.outgoing_links(&id).expect("links");
     assert_eq!(
-        outgoing[0].1.map(|note| note.as_str().to_owned()),
+        outgoing
+            .first()
+            .and_then(|entry| entry.1.as_ref())
+            .map(|note| note.as_str().to_owned()),
         Some("a.md".to_owned())
     );
     let bulk =
         VaultIndex::from_cached_with_contents(cached_entries, &[], contents).expect("bulk index");
     let bulk_outgoing = bulk.outgoing_links(&id).expect("bulk links");
     assert_eq!(
-        bulk_outgoing[0].1.map(|note| note.as_str().to_owned()),
+        bulk_outgoing
+            .first()
+            .and_then(|entry| entry.1.as_ref())
+            .map(|note| note.as_str().to_owned()),
         Some("a.md".to_owned())
     );
 }

@@ -63,6 +63,10 @@ impl WorkspaceView {
     /// follows and toggles against the note the surface shows.
     ///
     /// `None` is for surfaces that always show the active note.
+    #[allow(
+        clippy::unused_self,
+        reason = "call sites read naturally as view.link_handler(...)"
+    )]
     pub(super) fn link_handler(
         &self,
         owner: Option<NoteId>,

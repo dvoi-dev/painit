@@ -1,3 +1,8 @@
+#![allow(
+    clippy::redundant_pub_crate,
+    reason = "crate-visible query helpers live in this private module"
+)]
+
 use std::collections::HashMap;
 
 use painit_core::index::BACKLINK_SNIPPET_CHARS;

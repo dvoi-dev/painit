@@ -1978,9 +1978,11 @@ fn dragging_across_table_cells_selects_the_block(cx: &mut gpui::TestAppContext) 
 fn the_ime_rectangle_is_known_while_composing_on_a_far_line(cx: &mut gpui::TestAppContext) {
     use gpui::EntityInputHandler as _;
 
-    let source = (0..40)
-        .map(|line| format!("line {line}\n"))
-        .collect::<String>();
+    let mut source = String::new();
+    for line in 0..40 {
+        use std::fmt::Write as _;
+        writeln!(&mut source, "line {line}").expect("write line");
+    }
     let (editor, visual) = cx.add_window_view(|_window, cx| {
         let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
         editor.load_content(source.as_str(), cx);
@@ -2012,7 +2014,12 @@ fn the_ime_rectangle_is_known_while_composing_on_a_far_line(cx: &mut gpui::TestA
 fn drawing_a_note_with_many_tables_parses_each_one_once(cx: &mut gpui::TestAppContext) {
     let mut source = String::new();
     for index in 0..200 {
-        source.push_str(&format!("| a{index} | b |\n| --- | --- |\n| 1 | 2 |\n\n"));
+        use std::fmt::Write as _;
+        write!(
+            &mut source,
+            "| a{index} | b |\n| --- | --- |\n| 1 | 2 |\n\n"
+        )
+        .expect("write table");
     }
     let (editor, visual) = cx.add_window_view(|_window, cx| {
         let mut editor = TextArea::new(cx, InputMode::MultiLine, "", TextAreaColors::default());
@@ -2026,11 +2033,11 @@ fn drawing_a_note_with_many_tables_parses_each_one_once(cx: &mut gpui::TestAppCo
             editor
                 .widgets
                 .iter()
-                .map(|widget| widget.parses())
+                .map(crate::editor_widgets::Widget::parses)
                 .sum::<usize>()
         })
     };
-    let first = parses(&visual);
+    let first = parses(visual);
     assert_eq!(
         editor.read_with(&*visual, |editor, _| editor.widgets.len()),
         200,
@@ -2040,9 +2047,5 @@ fn drawing_a_note_with_many_tables_parses_each_one_once(cx: &mut gpui::TestAppCo
     // Another frame draws the same tables again.
     visual.update(|_window, cx| editor.update(cx, |_, cx| cx.notify()));
     visual.run_until_parked();
-    assert_eq!(
-        parses(&visual),
-        first,
-        "a later frame parses no table again"
-    );
+    assert_eq!(parses(visual), first, "a later frame parses no table again");
 }

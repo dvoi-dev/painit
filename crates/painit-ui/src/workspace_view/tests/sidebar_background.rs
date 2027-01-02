@@ -146,11 +146,13 @@ impl UiBackend for CountingBackend {
         from: &NotePath,
         to: &NotePath,
     ) -> Result<(), BackendError> {
-        let mut notes = self.notes.lock().unwrap();
-        let entry = notes.remove(from).ok_or_else(|| BackendError::NotFound {
-            path: from.to_path_buf(),
-        })?;
-        notes.insert(to.clone(), entry);
+        let entry = {
+            let mut notes = self.notes.lock().unwrap();
+            notes.remove(from).ok_or_else(|| BackendError::NotFound {
+                path: from.to_path_buf(),
+            })?
+        };
+        self.notes.lock().unwrap().insert(to.clone(), entry);
         Ok(())
     }
 

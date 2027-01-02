@@ -342,7 +342,12 @@ fn is_relevant_path(roots: &[PathBuf], path: &Path) -> bool {
     }
     let name = path.file_name().and_then(|name| name.to_str());
     if name == Some("data.json")
-        || name.is_some_and(|name| name.starts_with(".data.json.") && name.ends_with(".tmp"))
+        || name.is_some_and(|name| {
+            name.starts_with(".data.json.")
+                && std::path::Path::new(name)
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("tmp"))
+        })
     {
         return false;
     }
