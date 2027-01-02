@@ -510,6 +510,10 @@ pub fn write_obsidian_workspace_layout(
 
 /// Writes every document in `config`.
 ///
+/// This is the full write: every document is replaced from `config`. Use
+/// [`write_changed_vault_config`] for a settings edit, so documents and keys
+/// painit did not change keep what is on disk.
+///
 /// # Errors
 ///
 /// Returns the first error encountered while creating directories, rendering,
@@ -556,6 +560,248 @@ pub fn write_vault_config(root: &Path, config: &VaultConfig) -> Result<(), Platf
         write_callouts_config(root, callouts)?;
     }
     Ok(())
+}
+
+/// Writes only the documents whose value differs between `previous` and
+/// `config`.
+///
+/// `previous` is the configuration the caller loaded, so a document painit did
+/// not change is not written at all and edits another tool made to it since the
+/// vault was opened stay. A document that did change is read from disk again,
+/// and only the keys painit changed are applied to it, so another tool's edits
+/// to the rest of that file stay as well.
+///
+/// # Errors
+///
+/// Returns the first error encountered while creating directories, reading,
+/// rendering, or replacing a document. A changed document that is not valid
+/// JSON on disk is reported and left as it is.
+pub fn write_changed_vault_config(
+    root: &Path,
+    previous: &VaultConfig,
+    config: &VaultConfig,
+) -> Result<(), PlatformError> {
+    update_document(
+        root,
+        APP_CONFIG_FILE,
+        Some(&previous.app),
+        Some(&config.app),
+    )?;
+    update_document(
+        root,
+        APPEARANCE_CONFIG_FILE,
+        Some(&previous.appearance),
+        Some(&config.appearance),
+    )?;
+    update_document(
+        root,
+        HOTKEYS_FILE,
+        Some(&previous.hotkeys),
+        Some(&config.hotkeys),
+    )?;
+    update_document(
+        root,
+        CORE_PLUGINS_FILE,
+        previous.core_plugins.as_ref(),
+        config.core_plugins.as_ref(),
+    )?;
+    update_document(
+        root,
+        BOOKMARKS_FILE,
+        Some(&previous.bookmarks),
+        Some(&config.bookmarks),
+    )?;
+    update_document(
+        root,
+        DAILY_NOTES_FILE,
+        previous.daily_notes.as_ref(),
+        config.daily_notes.as_ref(),
+    )?;
+    update_document(
+        root,
+        ZK_PREFIXER_FILE,
+        previous.zk_prefixer.as_ref(),
+        config.zk_prefixer.as_ref(),
+    )?;
+    update_document(
+        root,
+        FILE_RECOVERY_FILE,
+        previous.file_recovery.as_ref(),
+        config.file_recovery.as_ref(),
+    )?;
+    update_document(
+        root,
+        WORKSPACES_FILE,
+        previous.workspaces.as_ref(),
+        config.workspaces.as_ref(),
+    )?;
+    update_document(
+        root,
+        TEMPLATES_FILE,
+        previous.templates.as_ref(),
+        config.templates.as_ref(),
+    )?;
+    update_document(
+        root,
+        BACKLINK_FILE,
+        previous.backlink.as_ref(),
+        config.backlink.as_ref(),
+    )?;
+    update_document(
+        root,
+        WORKSPACE_FILE,
+        previous.workspace.as_ref(),
+        config.workspace.as_ref(),
+    )?;
+    update_document(
+        root,
+        COMMAND_PALETTE_FILE,
+        previous.command_palette.as_ref(),
+        config.command_palette.as_ref(),
+    )?;
+    update_document(
+        root,
+        SWITCHER_FILE,
+        previous.switcher.as_ref(),
+        config.switcher.as_ref(),
+    )?;
+    update_document(
+        root,
+        TYPES_FILE,
+        previous.types.as_ref(),
+        config.types.as_ref(),
+    )?;
+    update_document(
+        root,
+        CALLOUTS_FILE,
+        previous.callouts.as_ref(),
+        config.callouts.as_ref(),
+    )?;
+    Ok(())
+}
+
+/// Writes one document when a value differs between `previous` and `config`.
+///
+/// A document `config` has no value for is left alone, the way
+/// [`write_vault_config`] leaves it alone. `previous` is `None` when painit did
+/// not know the document, which makes every key `config` has a change.
+fn update_document<T>(
+    root: &Path,
+    file: &str,
+    previous: Option<&T>,
+    config: Option<&T>,
+) -> Result<(), PlatformError>
+where
+    T: serde::Serialize + PartialEq,
+{
+    let Some(config) = config else {
+        return Ok(());
+    };
+    if previous == Some(config) {
+        return Ok(());
+    }
+    let before = match previous {
+        Some(previous) => document_value(file, previous)?,
+        None => serde_json::Value::Object(serde_json::Map::new()),
+    };
+    let after = document_value(file, config)?;
+    if before == after {
+        return Ok(());
+    }
+
+    let (layout, path) = writable_config_path(root, file)?;
+    let existing = read_optional_text(&layout, &path)?;
+    let mut document = match existing.as_deref() {
+        Some(text) => {
+            parse_config::<serde_json::Value>(text).map_err(|error| config_error(&error))?
+        }
+        None => serde_json::Value::Object(serde_json::Map::new()),
+    };
+    apply_document_change(&mut document, &before, &after);
+    let rendered = render_document(existing.as_deref(), &document)?;
+    if existing.as_deref() != Some(rendered.as_str()) {
+        write_atomic(&path, &rendered)?;
+    }
+    Ok(())
+}
+
+/// Serializes one configuration value the way its file stores it.
+fn document_value<T: serde::Serialize>(
+    file: &str,
+    value: &T,
+) -> Result<serde_json::Value, PlatformError> {
+    serde_json::to_value(value).map_err(|error| PlatformError::Config {
+        message: format!("could not render `{file}`: {error}"),
+    })
+}
+
+/// Applies the difference between `before` and `after` to `document`, the
+/// value the file has on disk now.
+///
+/// Object keys are handled one by one, so a key neither version mentions stays
+/// exactly as the file has it. Any other value, an array such as
+/// `bookmarks.json`'s `items`, is replaced whole: the format has no identity
+/// within an array to merge on.
+fn apply_document_change(
+    document: &mut serde_json::Value,
+    before: &serde_json::Value,
+    after: &serde_json::Value,
+) {
+    if before == after {
+        return;
+    }
+    let (serde_json::Value::Object(before), serde_json::Value::Object(after)) = (before, after)
+    else {
+        *document = after.clone();
+        return;
+    };
+    if !document.is_object() {
+        *document = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let Some(fields) = document.as_object_mut() else {
+        return;
+    };
+    for (key, value) in after {
+        // A key `before` does not have is a key painit added, and a key the
+        // file no longer has was removed by another tool meanwhile: both take
+        // the new value. A key both have changed only when the values differ.
+        let previous = before.get(key);
+        if previous == Some(value) {
+            continue;
+        }
+        match fields.entry(key.clone()) {
+            serde_json::map::Entry::Vacant(entry) => {
+                entry.insert(value.clone());
+            }
+            serde_json::map::Entry::Occupied(mut entry) => match previous {
+                Some(previous) => apply_document_change(entry.get_mut(), previous, value),
+                None => {
+                    *entry.get_mut() = value.clone();
+                }
+            },
+        }
+    }
+    // A key the caller removed is removed from the file too, so a reset to the
+    // default does not keep the old entry.
+    for key in before.keys() {
+        if !after.contains_key(key) {
+            fields.remove(key);
+        }
+    }
+}
+
+/// Renders one document whole, keeping the byte order mark the file had.
+fn render_document(
+    existing: Option<&str>,
+    document: &serde_json::Value,
+) -> Result<String, PlatformError> {
+    let rendered = render_config(document).map_err(|error| config_error(&error))?;
+    let had_bom = existing.is_some_and(|text| text.starts_with('\u{feff}'));
+    Ok(if had_bom {
+        format!("\u{feff}{rendered}")
+    } else {
+        rendered
+    })
 }
 
 /// Resolves the vault's configuration directory without creating it,
@@ -739,14 +985,160 @@ mod tests {
     use super::load_app_config;
     use super::{
         load_community_plugins, load_vault_config, write_app_config, write_appearance_config,
-        write_callouts_config, write_community_plugins, write_hotkeys_config,
-        write_obsidian_workspace_layout,
+        write_callouts_config, write_changed_vault_config, write_community_plugins,
+        write_hotkeys_config, write_obsidian_workspace_layout,
     };
 
     fn vault() -> TempDir {
         let directory = TempDir::new().expect("temporary vault");
         fs::create_dir_all(directory.path().join(".painit")).expect("metadata directory");
         directory
+    }
+
+    fn workspace_with_a_pane() -> painit_core::settings::WorkspaceConfig {
+        let mut workspace = painit_core::settings::WorkspaceConfig::default();
+        workspace.set_pane(
+            "backlinks",
+            painit_core::settings::PaneState {
+                show_search: Some(true),
+                ..painit_core::settings::PaneState::default()
+            },
+        );
+        workspace
+    }
+
+    #[test]
+    fn writing_a_change_leaves_documents_another_tool_edited_alone() {
+        let directory = vault();
+        let root = directory.path();
+        fs::write(
+            root.join(".painit/bookmarks.json"),
+            r#"{"items":[{"type":"file","ctime":1,"path":"Alpha.md"}]}"#,
+        )
+        .expect("write bookmarks");
+        let loaded = load_vault_config(root).expect("load configuration");
+
+        // While the vault is open, another tool adds a bookmark and changes an
+        // app setting.
+        let bookmarks = r#"{"items":[{"type":"file","ctime":1,"path":"Alpha.md"},{"type":"file","ctime":9,"path":"Beta.md"}]}"#;
+        let app = r#"{"vimMode": false, "promptDelete": false}"#;
+        fs::write(root.join(".painit/bookmarks.json"), bookmarks).expect("write bookmarks");
+        fs::write(root.join(".painit/app.json"), app).expect("write app");
+
+        // The user collapses a sidebar group, which writes only pane state.
+        let mut next = loaded.clone();
+        next.workspace = Some(workspace_with_a_pane());
+        write_changed_vault_config(root, &loaded, &next).expect("write the change");
+
+        assert_eq!(
+            fs::read_to_string(root.join(".painit/bookmarks.json")).expect("read bookmarks"),
+            bookmarks,
+            "a bookmark added on disk must survive a workspace state save"
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(".painit/app.json")).expect("read app"),
+            app
+        );
+        let workspace = load_vault_config(root)
+            .expect("reload configuration")
+            .workspace
+            .expect("workspace state written");
+        assert_eq!(
+            workspace
+                .pane("backlinks")
+                .and_then(|pane| pane.show_search),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn writing_a_change_keeps_the_other_keys_of_the_document_it_writes() {
+        let directory = vault();
+        let root = directory.path();
+        fs::write(
+            root.join(".painit/app.json"),
+            r#"{"vimMode": false, "attachmentFolderPath": "Assets"}"#,
+        )
+        .expect("write app");
+        let loaded = load_vault_config(root).expect("load configuration");
+
+        // Both sides edit app.json: another tool adds a key while the user
+        // turns vim mode on.
+        fs::write(
+            root.join(".painit/app.json"),
+            r#"{"vimMode": false, "attachmentFolderPath": "Assets", "alwaysUpdateLinks": true}"#,
+        )
+        .expect("write app");
+        let mut next = loaded.clone();
+        next.app.vim_mode = Some(true);
+        write_changed_vault_config(root, &loaded, &next).expect("write the change");
+
+        let written: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(root.join(".painit/app.json")).expect("read app"),
+        )
+        .expect("parse app");
+        assert_eq!(written.get("vimMode"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            written.get("attachmentFolderPath"),
+            Some(&serde_json::json!("Assets"))
+        );
+        assert_eq!(
+            written.get("alwaysUpdateLinks"),
+            Some(&serde_json::json!(true))
+        );
+    }
+
+    #[test]
+    fn a_removed_key_leaves_the_file_too() {
+        let directory = vault();
+        let root = directory.path();
+        fs::write(
+            root.join(".painit/hotkeys.json"),
+            r#"{"app:reload":[{"modifiers":["Mod"],"key":"R"}],"app:quit":[]}"#,
+        )
+        .expect("write hotkeys");
+        let loaded = load_vault_config(root).expect("load configuration");
+        assert!(loaded.hotkeys.contains_key("app:reload"));
+
+        let mut next = loaded.clone();
+        next.hotkeys.shift_remove("app:reload");
+        write_changed_vault_config(root, &loaded, &next).expect("write the change");
+
+        let written: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(root.join(".painit/hotkeys.json")).expect("read hotkeys"),
+        )
+        .expect("parse hotkeys");
+        assert!(
+            written.get("app:reload").is_none(),
+            "the removed override is gone"
+        );
+        assert_eq!(written.get("app:quit"), Some(&serde_json::json!([])));
+    }
+
+    #[test]
+    fn a_broken_document_does_not_block_other_documents_from_writing() {
+        let directory = vault();
+        let root = directory.path();
+        fs::write(root.join(".painit/app.json"), "{not json").expect("write broken app config");
+        let loaded = load_vault_config(root).expect("load configuration");
+        assert_eq!(loaded.diagnostics.len(), 1);
+
+        let mut next = loaded.clone();
+        next.workspace = Some(workspace_with_a_pane());
+        write_changed_vault_config(root, &loaded, &next).expect("other documents still write");
+        assert_eq!(
+            fs::read_to_string(root.join(".painit/app.json")).expect("read app"),
+            "{not json"
+        );
+
+        let mut broken = loaded.clone();
+        broken.app.vim_mode = Some(true);
+        assert!(write_changed_vault_config(root, &loaded, &broken).is_err());
+        assert_eq!(
+            fs::read_to_string(root.join(".painit/app.json")).expect("read app"),
+            "{not json",
+            "a document that is not valid JSON is never overwritten"
+        );
     }
 
     #[test]

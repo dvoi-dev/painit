@@ -101,6 +101,11 @@ pub fn save_keychain(
             message: format!("could not render keychain: {error}"),
         })?;
     let path = keychain_file_path(config_dir, vault_root);
+    // An existing document that cannot be read must not be replaced by the
+    // caller's partial in-memory copy; the load error explains why.
+    if path.exists() {
+        load_keychain(config_dir, vault_root)?;
+    }
     let Some(parent) = path.parent() else {
         return Err(PlatformError::Keychain {
             message: format!("keychain path `{}` has no parent", path.display()),
@@ -201,6 +206,18 @@ mod tests {
             .expect("read workspace")
             .collect();
         assert!(entries.is_empty(), "saving must not write into the vault");
+    }
+
+    #[test]
+    fn saving_refuses_to_replace_an_unreadable_document() {
+        let (config, workspace) = vault();
+        let path = keychain_file_path(config.path(), workspace.path());
+        fs::create_dir_all(path.parent().expect("keychain parent")).expect("create directory");
+        fs::write(&path, "{").expect("write damaged keychain");
+        let mut keychain = Keychain::new();
+        keychain.set("API key", "sk-test").expect("valid secret");
+        assert!(save_keychain(config.path(), workspace.path(), &keychain).is_err());
+        assert_eq!(fs::read_to_string(&path).expect("read keychain"), "{");
     }
 
     #[test]
