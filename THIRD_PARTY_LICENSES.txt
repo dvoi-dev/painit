@@ -7584,7 +7584,11 @@ MIT License (MIT)
 Used by:
   x11rb-protocol 0.13.2 - https://crates.io/api/v1/crates/x11rb-protocol/0.13.2/download
     Authors: Uli Schlachter <psychon@znc.in>; Eduardo Sánchez Muñoz <eduardosm-dev@e64.io>; notgull <jtnunley01@gmail.com>;
+  x11rb-protocol 0.14.0 - https://crates.io/api/v1/crates/x11rb-protocol/0.14.0/download
+    Authors: Uli Schlachter <psychon@znc.in>; Eduardo Sánchez Muñoz <eduardosm-dev@e64.io>; notgull <jtnunley01@gmail.com>;
   x11rb 0.13.2 - https://crates.io/api/v1/crates/x11rb/0.13.2/download
+    Authors: Uli Schlachter <psychon@znc.in>; Eduardo Sánchez Muñoz <eduardosm-dev@e64.io>; notgull <jtnunley01@gmail.com>;
+  x11rb 0.14.0 - https://crates.io/api/v1/crates/x11rb/0.14.0/download
     Authors: Uli Schlachter <psychon@znc.in>; Eduardo Sánchez Muñoz <eduardosm-dev@e64.io>; notgull <jtnunley01@gmail.com>;
 
 Copyright 2019 x11rb Contributers
